@@ -627,7 +627,7 @@ func (n *noticeEvent) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	return checkRules(
-		rule{n.Kind == "peer_left", "kind"},
+		rule{n.Kind == "peer_left" || n.Kind == "board", "kind"},
 		rule{isAddress(n.Peer), "peer"},
 		rule{wire.IsTime(n.At), "at"},
 	)

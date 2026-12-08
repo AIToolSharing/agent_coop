@@ -21,6 +21,10 @@ import (
 // MaxBody is the largest request body: 32 KiB.
 const MaxBody = 32 * 1024
 
+// MaxBoardBody is the limit of the body of a board write. A board holds wire.MaxBoard
+// characters, and JSON can write one character in up to 12 bytes.
+const MaxBoardBody = 256 * 1024
+
 // writeTimeout bounds one write to a stream. A client that does not read for this long is
 // gone; the failed write ends its connection.
 const writeTimeout = 10 * time.Second
@@ -57,6 +61,8 @@ func New(h *hub.Hub, log func(format string, args ...any)) *Server {
 	s.add("GET", "/v1/sessions/{sid}/messages", s.history)
 	s.add("POST", "/v1/sessions/{sid}/activity", s.activity)
 	s.add("GET", "/v1/sessions/{sid}", s.view)
+	s.add("GET", "/v1/sessions/{sid}/board", s.board)
+	s.addMax("PUT", "/v1/sessions/{sid}/board", MaxBoardBody, s.setBoard)
 	s.add("GET", "/v1/admin/sessions", s.adminSessions)
 	s.add("DELETE", "/v1/admin/sessions/{sid}", s.adminDelete)
 	s.add("POST", "/v1/admin/sessions/{sid}/drop", s.adminDrop)
@@ -67,7 +73,10 @@ func New(h *hub.Hub, log func(format string, args ...any)) *Server {
 }
 
 // add registers a route: a body limit, then the secret.
-func (s *Server) add(method, path string, h handler) {
+func (s *Server) add(method, path string, h handler) { s.addMax(method, path, MaxBody, h) }
+
+// addMax is add with another body limit than MaxBody.
+func (s *Server) addMax(method, path string, limit int64, h handler) {
 	var r *route
 	for _, x := range s.routes {
 		if x.path == path {
@@ -78,7 +87,7 @@ func (s *Server) add(method, path string, h handler) {
 		r = &route{pattern: strings.Split(strings.TrimPrefix(path, "/"), "/"), path: path, handlers: map[string]http.HandlerFunc{}}
 		s.routes = append(s.routes, r)
 	}
-	r.handlers[method] = s.guard(h)
+	r.handlers[method] = s.guard(limit, h)
 	methods := make([]string, 0, len(r.handlers))
 	for m := range r.handlers {
 		methods = append(methods, m)
@@ -163,9 +172,9 @@ func (s *Server) auth(r *http.Request) (hub.Owner, error) {
 
 type handler func(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string)
 
-func (s *Server) guard(h handler) http.HandlerFunc {
+func (s *Server) guard(limit int64, h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.ContentLength > MaxBody {
+		if r.ContentLength > limit {
 			// Read a body of up to 1 MiB before the answer. A connection that closes with
 			// unread data is reset, and a client on Windows then loses the 413 it has received.
 			if r.ContentLength <= 1<<20 {
@@ -184,8 +193,11 @@ func (s *Server) guard(h handler) http.HandlerFunc {
 }
 
 // body reads a request body of at most MaxBody bytes.
-func body(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+func body(w http.ResponseWriter, r *http.Request) ([]byte, bool) { return bodyMax(w, r, MaxBody) }
+
+// bodyMax reads a request body of at most limit bytes.
+func bodyMax(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -348,6 +360,38 @@ func (s *Server) view(w http.ResponseWriter, r *http.Request, owner hub.Owner, s
 		return
 	}
 	writeJSON(w, 200, v)
+}
+
+func (s *Server) board(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string) {
+	agent, err := parseAgentQuery(r.URL.Query())
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	b, err := s.hub.Board(owner.Name, sid, agent)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	writeJSON(w, 200, b)
+}
+
+func (s *Server) setBoard(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string) {
+	raw, ok := bodyMax(w, r, MaxBoardBody)
+	if !ok {
+		return
+	}
+	req, err := parseBoard(raw)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	b, err := s.hub.SetBoard(owner.Name, sid, req)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	writeJSON(w, 200, b)
 }
 
 func (s *Server) history(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string) {

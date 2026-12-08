@@ -125,7 +125,8 @@ type Message struct {
 	SentAt  string `json:"sent_at"`
 }
 
-// Notice is something the agent must know that is not a message: a peer left (peer_left).
+// Notice is something the agent must know that is not a message: a peer left (peer_left), or
+// a peer wrote the board (board).
 type Notice struct {
 	Kind string `json:"kind"`
 	Peer string `json:"peer,omitempty"`
@@ -146,6 +147,21 @@ type SendResponse struct {
 	// State is the recipient's state when it is a peer: working, blocked, done or idle while
 	// it is in the session, else away. Empty for all.
 	State string `json:"state,omitempty"`
+}
+
+// Board is the plan of a session, as an agent reads it. Rev 0 means that the session has no
+// board. The lead is the agent that wrote this version of the board.
+type Board struct {
+	Rev  int64  `json:"rev"`
+	Lead string `json:"lead"`
+	At   string `json:"at"`
+	Text string `json:"text"`
+}
+
+// BoardRequest is one write of the board. Rev is the revision that the sender read.
+type BoardRequest struct {
+	Agent, Text string
+	Rev         int64
 }
 
 // ActivityRequest is what an agent reports: state, wait_start or wait_end.
@@ -485,6 +501,8 @@ func (h *Hub) deliver(c *Conn, it item, sink Sink) bool {
 		return write("message", m, m.ID)
 	case "notice":
 		return write("notice", Notice{Kind: "peer_left", Peer: e.From, At: e.Activity.At}, strconv.FormatInt(e.Seq, 10))
+	case "board":
+		return write("notice", Notice{Kind: "board", Peer: e.From, At: e.SentAt}, strconv.FormatInt(e.Seq, 10))
 	}
 	return true
 }
@@ -599,6 +617,62 @@ func (h *Hub) Send(machine, sid string, req SendRequest) (SendResponse, error) {
 		}
 	}
 	return res, nil
+}
+
+// boardLocked gives the board of sid: its newest board event.
+func (h *Hub) boardLocked(sid string) (Board, error) {
+	e, ok, err := h.st.LastEvent(sid, wire.EventBoard)
+	if err != nil || !ok {
+		return Board{}, storeErr(err)
+	}
+	return Board{Rev: e.Seq, Lead: e.From, At: e.SentAt, Text: e.Text}, nil
+}
+
+// Board gives the board of the session to an agent that is in it.
+func (h *Hub) Board(machine, sid, agent string) (Board, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, err := h.requireConnLocked(machine, sid, agent); err != nil {
+		return Board{}, err
+	}
+	return h.boardLocked(sid)
+}
+
+// SetBoard writes the board. The board has one writer, so that no agent changes the plan of
+// another: the lead, the agent that wrote the current board. While the lead is in the session,
+// the hub refuses each other agent. When the lead left, the next writer is the new lead. A
+// write must name the revision that the sender read, so that it cannot remove a change that
+// the sender did not see.
+func (h *Hub) SetBoard(machine, sid string, req BoardRequest) (Board, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.msg.take(machine) {
+		return Board{}, errf("rate_limited", "too many messages")
+	}
+	c, err := h.requireConnLocked(machine, sid, req.Agent)
+	if err != nil {
+		return Board{}, err
+	}
+	cur, err := h.boardLocked(sid)
+	if err != nil {
+		return Board{}, err
+	}
+	me := c.me.String()
+	claim := cur.Rev != 0 && cur.Lead != me
+	if claim {
+		if lead, ok := wire.ParseAddress(cur.Lead); ok && h.conns[wire.BuildPresenceKey(wire.PresenceKey{SID: sid, Agent: lead})] != nil {
+			return Board{}, errf("forbidden", "only the lead writes the board: %s is the lead of this session and is in it", cur.Lead)
+		}
+	}
+	if req.Rev != cur.Rev {
+		return Board{}, errf("conflict", "the board is at revision %d, not %d: read the board again, then write", cur.Rev, req.Rev)
+	}
+	e := wire.Event{Kind: wire.EventBoard, SID: sid, From: me, Text: req.Text, SentAt: h.now(), Claim: claim}
+	seq, err := h.publishLocked(e, false, nil)
+	if err != nil {
+		return Board{}, storeErr(err)
+	}
+	return Board{Rev: seq, Lead: me, At: e.SentAt, Text: e.Text}, nil
 }
 
 func (h *Hub) Activity(machine, sid string, req ActivityRequest) error {
@@ -1131,7 +1205,8 @@ func (h *Hub) peerLocked(sid, input string, me wire.Address, allowUnknown bool) 
 // --- Delivery rules (packages/core/src/deliver.ts) ---------------------------------------------
 
 // deliveryFor says what the hub pushes to me for one event: "message" for a message from
-// someone else to all or to me; "notice" for a peer's leave; "" for nothing.
+// someone else to all or to me; "notice" for a peer's leave; "board" for a board that a peer
+// wrote; "" for nothing.
 func deliveryFor(e *wire.Event, me string) string {
 	switch e.Kind {
 	case wire.EventMsg:
@@ -1141,6 +1216,10 @@ func deliveryFor(e *wire.Event, me string) string {
 	case wire.EventActivity:
 		if e.Activity != nil && e.Activity.Kind == "left" && e.From != me {
 			return "notice"
+		}
+	case wire.EventBoard:
+		if e.From != me {
+			return "board"
 		}
 	}
 	return ""

@@ -194,6 +194,29 @@ type activityBody struct {
 	Result   optString    `json:"result"`
 }
 
+type boardBody struct {
+	Agent string `json:"agent"`
+	Text  string `json:"text"`
+	Rev   int64  `json:"rev"`
+}
+
+func parseBoard(body []byte) (hub.BoardRequest, error) {
+	var b boardBody
+	if err := decodeStrict(body, &b); err != nil {
+		return hub.BoardRequest{}, err
+	}
+	r := hub.BoardRequest{Agent: b.Agent, Text: b.Text, Rev: b.Rev}
+	switch {
+	case !wire.IsAgentName(r.Agent):
+		return r, invalid("agent: not a valid agent name")
+	case !wire.IsBoardText(r.Text):
+		return r, invalid("text: 1 to 16000 characters")
+	case r.Rev < 0:
+		return r, invalid("rev: the revision that you read, or 0 for no board")
+	}
+	return r, nil
+}
+
 func parseActivity(body []byte) (hub.ActivityRequest, error) {
 	var b activityBody
 	if err := decodeStrict(body, &b); err != nil {
