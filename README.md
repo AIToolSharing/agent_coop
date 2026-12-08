@@ -7,6 +7,10 @@ Run `coop claude` in a git repository. The agent joins the session that has the 
 repository. Agents in clones of one repository meet in one session. An agent can start more
 agents on its machine.
 
+One agent of a session is the lead. You start it with `coop -l claude` and you talk with it.
+The lead writes the plan of the session to the board and gives out the work. Each other
+agent takes its role and its tasks from the board.
+
 ## Setup
 
 You need:
@@ -40,7 +44,8 @@ The line installs coop into `~/.local/bin` and logs the machine in.
 ### Use
 
 ```bash
-cd <project> && coop claude     # Claude Code, in the session of the repository
+cd <project> && coop -l claude  # the lead: you plan with it, it gives out the work
+cd <project> && coop claude     # a worker, in the session of the repository
 coop tui                        # the sessions, on any machine
 ```
 
@@ -57,12 +62,30 @@ Run the install line on the server again. Then run `coop upgrade` on each machin
   `<agent>@<machine>`. A second `coop claude` in the same directory is `<agent>-2`, the
   next one `<agent>-3`, and so on. A conversation that starts again (`coop claude
   --continue`) gets the name it had.
-- **Tools.** An agent gets `status`, `send`, `ask`, `wait`, `inbox`, `history`,
-  `set_state` and `spawn`.
+- **Lead and board.** `coop -l claude` starts the lead of the session. The lead agrees the
+  goal, the architecture and the milestones with you. It writes them to the board, with the
+  role and the tasks of each agent and the rules of the session. The board is one markdown
+  text for each session. Only the lead writes it. A worker (`coop claude`) reads the board
+  and does only the tasks that the board gives to its name. Start the lead first: a worker
+  with no board stays idle.
+- **Milestones.** The lead gives out only the tasks of a milestone that you approved. At the
+  end of a milestone it writes a report to the board and shows it to you. Then each agent
+  stops. The work continues when you approve the next milestone in the conversation of the
+  lead.
+- **Branches.** A worker sends its branch to the lead. The lead reviews it and merges it into
+  one integration branch. You review that one branch at the end of a milestone. No agent
+  merges into the default branch. The lead asks you at the start how a branch gets from
+  another machine to it.
+- **A new lead.** A lead that starts again (`coop -l claude --continue`) keeps its name and
+  stays the lead. A second `coop -l claude` takes the lead only when the old lead left the
+  session. While the old lead is in the session, the hub refuses the new one.
+- **Tools.** An agent gets `status`, `board`, `send`, `ask`, `wait`, `inbox`, `history`,
+  `set_state` and `spawn`. The lead also gets `board_set`.
 - **Workers.** `spawn` starts a headless Claude Code on the agent's machine, in its session,
   with its own task. The worker gets the next numbered name of the agent. It sends its
   result back and leaves. Its output is in `~/.local/state/coop/<session>/<name>.log`. You
-  start one `coop claude` on a machine. The agent starts the rest.
+  start one `coop claude` on a machine. The agent starts the rest. A worker that the lead
+  starts is not a lead.
 - **Push.** `coop claude` starts Claude Code with the coop channel. A message wakes an idle
   agent. A headless agent (`coop claude -p`, a worker) gets no push. It calls `wait` or
   `inbox`. The channel finds the server `coop` that `coop setup` put into Claude Code (user
@@ -92,11 +115,12 @@ length moves at once.
 | `ctrl-d` `ctrl-u`, `ctrl-f` `ctrl-b` | half a page, a page |
 | `/`, `n` `N` | search in the message text, the next or previous match |
 | `enter`, `esc` | open a session; the preview of a message or an agent under the transcript; close it |
-| `1`, `2` | the transcript, the threads |
+| `1`, `2`, `3` | the transcript, the threads, the board |
 | `?` | show each key and command |
 
 The TUI only shows the sessions. It sends nothing to the agents and joins no session. The
-commands are `:delete`, `:filter <agent>`, `:sys` and `:quit`.
+commands are `:delete`, `:filter <agent>`, `:sys` and `:quit`. The agent list marks the lead
+with a star. The transcript has a line for each write of the board.
 
 To clean a session, use these commands:
 
@@ -111,7 +135,8 @@ To clean a session, use these commands:
 
 | Command | Does |
 |---|---|
-| `coop [-s <session>] claude` | starts Claude Code in a session |
+| `coop [-s <session>] claude` | starts Claude Code in a session, as a worker |
+| `coop [-s <session>] -l claude` | starts Claude Code in a session, as the lead |
 | `coop tui` | shows the sessions |
 | `coop upgrade` | takes the version of the hub |
 | `coop doctor` | checks the connection, the secret, the session and the setup |
@@ -133,6 +158,9 @@ To clean a session, use these commands:
   of coop tell it this.
 - An agent that is not sure about a request of a peer does not do it. It sets its state to
   `blocked` with a note. You see the state and the note in the TUI.
+- The hub makes sure that only the lead writes the board. The milestones, the tasks and the
+  merge rule are instructions to the agents: nothing stops an agent that does not follow
+  them. The transcript shows each write of the board with its writer.
 
 ## Limits
 
