@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Broadcast is the recipient "all": the reserved name in addressing. No agent can have it.
@@ -19,6 +20,9 @@ const Broadcast = "all"
 
 // MaxText is the longest message text.
 const MaxText = 8000
+
+// MaxBoard is the longest board text.
+const MaxBoard = 16000
 
 var (
 	tokenRE = regexp.MustCompile(`^[a-z0-9_-]{1,64}$`)
@@ -57,9 +61,9 @@ func ParseAddress(s string) (Address, bool) {
 	return Address{Agent: agent, Machine: machine}, true
 }
 
-// Subject is a subject of stream COOP: `coop.<sid>.msg|evt.<machine>.<agent>`.
+// Subject is a subject of stream COOP: `coop.<sid>.msg|evt|board.<machine>.<agent>`.
 type Subject struct {
-	Kind string // msg or evt
+	Kind string // msg, evt or board
 	SID  string
 	From Address
 }
@@ -73,7 +77,7 @@ func ParseSubject(subject string) (Subject, bool) {
 	if len(t) < 3 || t[0] != "coop" || !IsToken(t[1]) {
 		return Subject{}, false
 	}
-	if len(t) != 5 || (t[2] != "msg" && t[2] != "evt") || !IsToken(t[3]) || !IsAgentName(t[4]) {
+	if len(t) != 5 || !slices.Contains([]string{EventMsg, EventActivity, EventBoard}, t[2]) || !IsToken(t[3]) || !IsAgentName(t[4]) {
 		return Subject{}, false
 	}
 	return Subject{Kind: t[2], SID: t[1], From: Address{Agent: t[4], Machine: t[3]}}, true
@@ -139,6 +143,10 @@ type PresenceRecord struct {
 const (
 	EventMsg      = "msg"
 	EventActivity = "evt"
+	// EventBoard is one version of the board, the plan of a session. The newest board event
+	// of a session is its board. The sequence of that event is the revision of the board, and
+	// its sender is the lead of the session.
+	EventBoard = "board"
 )
 
 // Event is one decoded event of stream COOP. Seq is the stream sequence and the message id.
@@ -148,11 +156,13 @@ type Event struct {
 	SID  string
 	// From is the address of the sender.
 	From string
-	// Message fields.
+	// Message fields. A board event uses Text and SentAt.
 	To      string // Broadcast or an address
 	Text    string
 	ReplyTo string
 	SentAt  string
+	// Claim is true for a board event of an agent that took the lead from another agent.
+	Claim bool
 	// Activity fields.
 	Activity *Activity
 }
@@ -185,6 +195,12 @@ type msgPayload struct {
 	SentAt  string `json:"sent_at"`
 }
 
+type boardPayload struct {
+	Text  string `json:"text"`
+	At    string `json:"at"`
+	Claim bool   `json:"claim,omitempty"`
+}
+
 // EncodeEvent gives the subject and the payload that carry e. The inverse of DecodeEvent.
 func EncodeEvent(e Event) (subject string, payload []byte, err error) {
 	switch e.Kind {
@@ -202,6 +218,13 @@ func EncodeEvent(e Event) (subject string, payload []byte, err error) {
 		}
 		payload, err = json.Marshal(e.Activity)
 		return BuildSubject(Subject{Kind: "evt", SID: e.SID, From: from}), payload, err
+	case EventBoard:
+		from, ok := ParseAddress(e.From)
+		if !ok {
+			return "", nil, fmt.Errorf("wire: bad sender %q", e.From)
+		}
+		payload, err = json.Marshal(boardPayload{Text: e.Text, At: e.SentAt, Claim: e.Claim})
+		return BuildSubject(Subject{Kind: EventBoard, SID: e.SID, From: from}), payload, err
 	}
 	return "", nil, fmt.Errorf("wire: unknown event kind %q", e.Kind)
 }
@@ -244,6 +267,12 @@ func DecodeEvent(subject string, payload []byte, seq int64) (Event, bool) {
 			return Event{}, false
 		}
 		return Event{Kind: EventActivity, Seq: seq, SID: s.SID, From: s.From.String(), Activity: &a}, true
+	case EventBoard:
+		var p boardPayload
+		if !strict(payload, &p) || !IsBoardText(p.Text) || !IsTime(p.At) {
+			return Event{}, false
+		}
+		return Event{Kind: EventBoard, Seq: seq, SID: s.SID, From: s.From.String(), Text: p.Text, SentAt: p.At, Claim: p.Claim}, true
 	}
 	return Event{}, false
 }
@@ -251,6 +280,12 @@ func DecodeEvent(subject string, payload []byte, seq int64) (Event, bool) {
 func validText(s string) bool {
 	n := len([]rune(s))
 	return n >= 1 && n <= MaxText
+}
+
+// IsBoardText reports whether s is a board text: 1 to MaxBoard characters.
+func IsBoardText(s string) bool {
+	n := utf8.RuneCountInString(s)
+	return n >= 1 && n <= MaxBoard
 }
 
 func optionalID(s string) bool { return s == "" || IsID(s) }

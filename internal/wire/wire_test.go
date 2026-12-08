@@ -2,6 +2,7 @@ package wire_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/AIToolSharing/agent_coop/internal/wire"
@@ -41,7 +42,7 @@ func TestAddressRejectsReservedNamesAndBadShapes(t *testing.T) {
 
 func TestSubjectRoundTrip(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
-		s := wire.Subject{Kind: rapid.SampledFrom([]string{"msg", "evt"}).Draw(rt, "kind"), SID: token.Draw(rt, "sid"), From: address().Draw(rt, "from")}
+		s := wire.Subject{Kind: rapid.SampledFrom([]string{"msg", "evt", "board"}).Draw(rt, "kind"), SID: token.Draw(rt, "sid"), From: address().Draw(rt, "from")}
 		got, ok := wire.ParseSubject(wire.BuildSubject(s))
 		if !ok || got != s {
 			rt.Fatalf("%q -> %+v %v", wire.BuildSubject(s), got, ok)
@@ -79,7 +80,13 @@ func event() *rapid.Generator[wire.Event] {
 	text := rapid.StringN(1, 200, -1)
 	return rapid.Custom(func(t *rapid.T) wire.Event {
 		e := wire.Event{Seq: rapid.Int64Range(1, 1<<40).Draw(t, "seq"), SID: token.Draw(t, "sid")}
-		switch rapid.IntRange(0, 1).Draw(t, "kind") {
+		switch rapid.IntRange(0, 2).Draw(t, "kind") {
+		case 2:
+			e.Kind = wire.EventBoard
+			e.From = address().Draw(t, "from").String()
+			e.Text = text.Draw(t, "text")
+			e.SentAt = iso.Draw(t, "sent_at")
+			e.Claim = rapid.Bool().Draw(t, "claim")
 		case 0:
 			e.Kind = wire.EventMsg
 			e.From = address().Draw(t, "from").String()
@@ -151,6 +158,28 @@ func TestEventEncodeDecodeRoundTrip(t *testing.T) {
 			rt.Fatalf("%+v != %+v (subject %s payload %s)", got, e, subject, payload)
 		}
 	})
+}
+
+// A board holds up to MaxBoard characters. A longer or an empty text is no board.
+func TestBoardTextHasALimit(t *testing.T) {
+	board := func(n int) (string, []byte) {
+		payload, err := json.Marshal(map[string]string{"text": strings.Repeat("é", n), "at": "2026-12-07T12:00:00.000Z"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return "coop.build-42.board.mac-1.alice", payload
+	}
+	subject, payload := board(wire.MaxBoard)
+	e, ok := wire.DecodeEvent(subject, payload, 9)
+	if !ok || e.Kind != wire.EventBoard || e.From != "alice@mac-1" || e.Seq != 9 || e.Claim {
+		t.Fatalf("a board of MaxBoard characters: %v kind %q from %q", ok, e.Kind, e.From)
+	}
+	for _, n := range []int{0, wire.MaxBoard + 1} {
+		subject, payload := board(n)
+		if _, ok := wire.DecodeEvent(subject, payload, 9); ok {
+			t.Errorf("a board of %d characters decoded", n)
+		}
+	}
 }
 
 func TestDecodeMatchesTheTypeScriptWireFormat(t *testing.T) {

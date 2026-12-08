@@ -173,7 +173,7 @@ func (s *Store) LastSeq() (int64, error) {
 }
 
 // Events gives the events of a session with a sequence in [from, to], oldest first. With
-// kinds, only those kinds (msg, evt).
+// kinds, only those kinds (msg, evt, board).
 func (s *Store) Events(sid string, from, to int64, kinds ...string) ([]wire.Event, error) {
 	q := `SELECT seq, subject, payload FROM events WHERE sid = ? AND seq BETWEEN ? AND ?`
 	args := []any{sid, from, to}
@@ -194,6 +194,16 @@ func (s *Store) Events(sid string, from, to int64, kinds ...string) ([]wire.Even
 		}
 	}
 	return out, nil
+}
+
+// LastEvent gives the newest event of one kind in a session, or false.
+func (s *Store) LastEvent(sid, kind string) (wire.Event, bool, error) {
+	rows, err := s.rows(`SELECT seq, subject, payload FROM events WHERE sid = ? AND kind = ? ORDER BY seq DESC LIMIT 1`, sid, kind)
+	if err != nil || len(rows) == 0 {
+		return wire.Event{}, false, err
+	}
+	e, ok := wire.DecodeEvent(rows[0].Subject, rows[0].Payload, rows[0].Seq)
+	return e, ok, nil
 }
 
 // Row is one event in its wire form: the subject and the payload, as the watch feed

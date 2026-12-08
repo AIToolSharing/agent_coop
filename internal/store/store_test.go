@@ -61,6 +61,9 @@ func genEvent(t *rapid.T) wire.Event {
 	addr := func(label string) string {
 		return rapid.SampledFrom([]string{"alice@mac-1", "bob@vps-2", "carol@mac-3"}).Draw(t, label)
 	}
+	if rapid.IntRange(0, 3).Draw(t, "board") == 0 {
+		return wire.Event{Kind: wire.EventBoard, SID: sid, From: addr("lead"), Text: rapid.StringMatching(`[a-z ]{1,20}`).Draw(t, "board text"), SentAt: at, Claim: rapid.Bool().Draw(t, "claim")}
+	}
 	if rapid.Bool().Draw(t, "message") {
 		from := addr("sender")
 		to := rapid.SampledFrom([]string{wire.Broadcast, addr("to")}).Draw(t, "recipient")
@@ -96,7 +99,7 @@ func TestAppendThenReadIsAFilter(t *testing.T) {
 		sid := rapid.SampledFrom([]string{"s1", "s2"}).Draw(rt, "qsid")
 		from := int64(rapid.IntRange(0, n+1).Draw(rt, "from"))
 		to := int64(rapid.IntRange(0, n+1).Draw(rt, "to"))
-		kinds := rapid.SliceOfDistinct(rapid.SampledFrom([]string{"msg", "evt"}), rapid.ID[string]).Draw(rt, "kinds")
+		kinds := rapid.SliceOfDistinct(rapid.SampledFrom([]string{"msg", "evt", "board"}), rapid.ID[string]).Draw(rt, "kinds")
 		got := must(s.Events(sid, from, to, kinds...))
 		var want []wire.Event
 		for _, e := range all {
@@ -109,6 +112,29 @@ func TestAppendThenReadIsAFilter(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got, want) {
 			rt.Fatalf("Events(%s, %d, %d, %v)\n got %+v\nwant %+v", sid, from, to, kinds, got, want)
+		}
+	})
+}
+
+// The last event of a kind is the newest event of that kind in that session, whatever the
+// other session and the other kinds hold.
+func TestLastEventIsTheNewestOfItsKindInItsSession(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		s, _ := open(t)
+		last := map[[2]string]wire.Event{}
+		for range rapid.IntRange(0, 40).Draw(rt, "n") {
+			e := genEvent(rt)
+			e.Seq = must(s.Append(e, false, nil))
+			last[[2]string{e.SID, e.Kind}] = e
+		}
+		for _, sid := range []string{"s1", "s2"} {
+			for _, kind := range []string{wire.EventMsg, wire.EventActivity, wire.EventBoard} {
+				want, has := last[[2]string{sid, kind}]
+				got, ok, err := s.LastEvent(sid, kind)
+				if err != nil || ok != has || (ok && !reflect.DeepEqual(got, want)) {
+					rt.Fatalf("LastEvent(%s, %s) = %+v %v %v, want %+v %v", sid, kind, got, ok, err, want, has)
+				}
+			}
 		}
 	})
 }
