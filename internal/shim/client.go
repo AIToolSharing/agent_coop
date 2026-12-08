@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,17 @@ const unreachable = "message service unreachable (retrying)"
 type agentError string
 
 func (e agentError) Error() string { return string(e) }
+
+// hubError is the refusal of one call: the text for the agent, and the HTTP status.
+type hubError struct {
+	agentError
+	status int
+}
+
+func (e hubError) Unwrap() error { return e.agentError }
+
+// noBoard is the text for a session whose service has no board: a version before the board.
+const noBoard = "this session has no board: its message service is older than this tool. Tell the user to upgrade it."
 
 // Kinds of link: where the stream stands, for the status tool and for tool errors.
 const (
@@ -328,6 +340,27 @@ func (c *hubClient) view(ctx context.Context) (sessionView, error) {
 	return call[sessionView](ctx, c, http.MethodGet, "?agent="+url.QueryEscape(c.agent()), nil)
 }
 
+// boardErr gives the error of a board call. A service that has no board answers not found; a
+// service that has it never does.
+func boardErr(err error) error {
+	var he hubError
+	if errors.As(err, &he) && he.status == http.StatusNotFound {
+		return agentError(noBoard)
+	}
+	return err
+}
+
+func (c *hubClient) board(ctx context.Context) (board, error) {
+	b, err := call[board](ctx, c, http.MethodGet, "/board?agent="+url.QueryEscape(c.agent()), nil)
+	return b, boardErr(err)
+}
+
+// setBoard writes the board. rev is the revision that the agent read.
+func (c *hubClient) setBoard(ctx context.Context, text string, rev int64) (board, error) {
+	b, err := call[board](ctx, c, http.MethodPut, "/board", boardRequest{Agent: c.agent(), Text: text, Rev: rev})
+	return b, boardErr(err)
+}
+
 // history gives the messages that the agent can see, oldest first; withPeer "" means all.
 func (c *hubClient) history(ctx context.Context, withPeer string, limit int) (historyResponse, error) {
 	q := url.Values{"agent": {c.agent()}, "limit": {strconv.Itoa(limit)}}
@@ -378,7 +411,7 @@ func (c *hubClient) request(ctx context.Context, method, p string, body any) (*h
 		return nil, agentError(unreachable)
 	}
 	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return nil, agentError(errorText(res.StatusCode, readError(res)))
+		return nil, hubError{agentError(errorText(res.StatusCode, readError(res))), res.StatusCode}
 	}
 	return res, nil
 }

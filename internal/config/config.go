@@ -19,10 +19,11 @@ type Config struct {
 	Session    string // the session, or "" when the agent is in no session
 	Agent      string // the agent name; never empty
 	Push       bool   // true when Claude Code loads the server as a channel
+	Lead       bool   // true for the agent that `coop -l claude` started: the lead of the session
 }
 
 // Load finds the configuration. For each key, a value in env wins, and an empty value counts as
-// not set. COOP_SESSION, COOP_AGENT and COOP_PUSH come only from env: `coop claude` sets them
+// not set. COOP_SESSION, COOP_AGENT, COOP_PUSH and COOP_LEAD come only from env: `coop claude` sets them
 // for the Claude Code process that it starts. COOP_URL, COOP_TOKEN and COOP_CERT_SHA256 then
 // come from the credential file. The default agent name comes from cwd; in the home directory
 // (HOME in env) it is "agent".
@@ -58,6 +59,7 @@ func Load(env map[string]string, file string, warn func(string), cwd string) Con
 		Session:    session,
 		Agent:      agent,
 		Push:       env["COOP_PUSH"] == "1",
+		Lead:       env["COOP_LEAD"] == "1",
 	}
 }
 

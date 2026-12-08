@@ -61,12 +61,12 @@ func StateDir() (string, error) {
 }
 
 // workerEnv gives the environment of a worker: env without the keys that name a session, an
-// agent or a push, then the session and the name of the worker.
+// agent, a push or a lead, then the session and the name of the worker.
 func workerEnv(env []string, session, name string) []string {
 	out := make([]string, 0, len(env)+2)
 	for _, kv := range env {
 		k, _, _ := strings.Cut(kv, "=")
-		if k == "COOP_SESSION" || k == "COOP_AGENT" || k == "COOP_PUSH" {
+		if k == "COOP_SESSION" || k == "COOP_AGENT" || k == "COOP_PUSH" || k == "COOP_LEAD" {
 			continue
 		}
 		out = append(out, kv)

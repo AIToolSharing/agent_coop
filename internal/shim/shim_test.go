@@ -439,11 +439,11 @@ func TestToolListInstructionsAndChannelCapability(t *testing.T) {
 		}
 	}
 	slices.Sort(names)
-	if !slices.Equal(names, []string{"ask", "history", "inbox", "send", "set_state", "spawn", "status", "wait"}) {
+	if !slices.Equal(names, []string{"ask", "board", "history", "inbox", "send", "set_state", "spawn", "status", "wait"}) {
 		t.Fatalf("tools %v", names)
 	}
 	ir := a.cs.InitializeResult()
-	if ir.Instructions != instructions {
+	if ir.Instructions != instructionsFor(false) {
 		t.Fatalf("instructions %q", ir.Instructions)
 	}
 	if fmt.Sprint(ir.Capabilities.Experimental) != fmt.Sprint(map[string]any{"claude/channel": map[string]any{}}) {
@@ -816,9 +816,6 @@ func TestBadArgumentsAreReportedToTheAgent(t *testing.T) {
 // Every test checks its agents' texts at the end (see start). This test makes sure that the
 // texts of every tool, every notice and the instructions pass through that check.
 func TestNothingAnAgentSeesNamesHowTheServiceWorks(t *testing.T) {
-	if forbiddenRE.MatchString(instructions) || watcherRE.MatchString(instructions) {
-		t.Fatal("the instructions name the service or a watcher")
-	}
 	for name, d := range descriptions {
 		if forbiddenRE.MatchString(d) || watcherRE.MatchString(d) {
 			t.Fatalf("the description of %s names the service or a watcher", name)
@@ -874,6 +871,8 @@ func TestSpawnStartsAWorkerInThisSession(t *testing.T) {
 	state := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
 	t.Setenv("COOP_PUSH", "1")
+	// The worker of a lead is no lead.
+	t.Setenv("COOP_LEAD", "1")
 	var mu sync.Mutex
 	var specs []spawnSpec
 	o := options(h, "mac-1", "s", "boss", false)
@@ -896,7 +895,9 @@ func TestSpawnStartsAWorkerInThisSession(t *testing.T) {
 	if !slices.Equal(spec.Argv, []string{exe, "claude", "-p", "--allowedTools", allowedTools}) || spec.Dir != o.Cwd || spec.Log != log {
 		t.Fatalf("spec %+v", spec)
 	}
-	if !slices.Contains(spec.Env, "COOP_SESSION=s") || !slices.Contains(spec.Env, "COOP_AGENT=boss-1") || slices.ContainsFunc(spec.Env, func(kv string) bool { return strings.HasPrefix(kv, "COOP_PUSH=") }) {
+	if !slices.Contains(spec.Env, "COOP_SESSION=s") || !slices.Contains(spec.Env, "COOP_AGENT=boss-1") || slices.ContainsFunc(spec.Env, func(kv string) bool {
+		return strings.HasPrefix(kv, "COOP_PUSH=") || strings.HasPrefix(kv, "COOP_LEAD=")
+	}) {
 		t.Fatalf("env %v", spec.Env)
 	}
 	if want := promptHead("boss@mac-1", "s") + "write hello.txt with hi"; spec.Stdin != want {

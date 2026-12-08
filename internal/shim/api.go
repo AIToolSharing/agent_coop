@@ -28,8 +28,11 @@ func (m message) valid() bool {
 		validText(m.Text) && optionalID(m.ReplyTo) && wire.IsTime(m.SentAt)
 }
 
-// noticePeerLeft is the one notice kind: a peer left the session.
-const noticePeerLeft = "peer_left"
+// The notice kinds: a peer left the session, and a peer wrote the board.
+const (
+	noticePeerLeft = "peer_left"
+	noticeBoard    = "board"
+)
 
 // notice is something the agent must know that is not a message.
 type notice struct {
@@ -39,7 +42,29 @@ type notice struct {
 }
 
 func (n notice) valid() bool {
-	return n.Kind == noticePeerLeft && isAddress(n.Peer) && wire.IsTime(n.At)
+	return (n.Kind == noticePeerLeft || n.Kind == noticeBoard) && isAddress(n.Peer) && wire.IsTime(n.At)
+}
+
+// board is the plan of the session. Rev 0 means that the session has no board. Lead is the
+// agent that wrote this version.
+type board struct {
+	Rev  int64  `json:"rev"`
+	Lead string `json:"lead"`
+	At   string `json:"at"`
+	Text string `json:"text"`
+}
+
+func (b board) valid() bool {
+	if b.Rev == 0 {
+		return b == board{}
+	}
+	return b.Rev > 0 && isAddress(b.Lead) && wire.IsTime(b.At) && wire.IsBoardText(b.Text)
+}
+
+type boardRequest struct {
+	Agent string `json:"agent"`
+	Text  string `json:"text"`
+	Rev   int64  `json:"rev"`
 }
 
 // joinedEvent is the first event of a stream.

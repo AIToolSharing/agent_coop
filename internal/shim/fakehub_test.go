@@ -36,6 +36,7 @@ type fakeSession struct {
 	agents map[string]*fakeAgent // by address
 	msgs   []message
 	acts   []activity // Agent holds the address
+	board  board
 }
 
 type fakeHub struct {
@@ -50,6 +51,14 @@ type fakeHub struct {
 	query string
 	// viewStatus, when not zero, is the answer to every view call.
 	viewStatus int
+	// noBoard makes the hub answer a board call as a hub that has no board does.
+	noBoard bool
+}
+
+func (h *fakeHub) withoutBoard() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.noBoard = true
 }
 
 func (h *fakeHub) failView(status int) {
@@ -77,6 +86,8 @@ func newFakeHub(t *testing.T) *fakeHub {
 	mux.HandleFunc("GET /v1/sessions/{sid}/messages", h.history)
 	mux.HandleFunc("POST /v1/sessions/{sid}/activity", h.activity)
 	mux.HandleFunc("GET /v1/sessions/{sid}", h.view)
+	mux.HandleFunc("GET /v1/sessions/{sid}/board", h.board)
+	mux.HandleFunc("PUT /v1/sessions/{sid}/board", h.setBoard)
 	h.srv = httptest.NewServer(mux)
 	t.Cleanup(h.srv.Close)
 	return h
@@ -289,6 +300,59 @@ func (h *fakeHub) view(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	slices.SortFunc(v.Peers, func(a, b peer) int { return strings.Compare(a.Name, b.Name) })
 	writeJSON(w, 200, v)
+}
+
+func (h *fakeHub) board(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.auth(w, r); !ok {
+		return
+	}
+	s, ok := h.session(w, r)
+	if !ok {
+		return
+	}
+	b, noBoard := s.board, h.noBoard
+	h.mu.Unlock()
+	if noBoard {
+		writeError(w, 404, "not_found", "no such route")
+		return
+	}
+	writeJSON(w, 200, b)
+}
+
+// setBoard keeps the rule of the hub: the lead that is in the session is the one writer, and
+// a write names the revision that the sender read.
+func (h *fakeHub) setBoard(w http.ResponseWriter, r *http.Request) {
+	machine, ok := h.auth(w, r)
+	if !ok {
+		return
+	}
+	req, ok := decodeBody[boardRequest](w, r)
+	if !ok {
+		return
+	}
+	s, ok := h.session(w, r)
+	if !ok {
+		return
+	}
+	defer h.mu.Unlock()
+	me := req.Agent + "@" + machine
+	lead := s.agents[s.board.Lead]
+	switch {
+	case h.noBoard:
+		writeError(w, 404, "not_found", "no such route")
+		return
+	case s.board.Rev != 0 && s.board.Lead != me && lead != nil && lead.online:
+		writeError(w, 403, "forbidden", "only the lead writes the board: "+s.board.Lead+" is the lead of this session and is in it")
+		return
+	case req.Rev != s.board.Rev:
+		writeError(w, 409, "conflict", fmt.Sprintf("the board is at revision %d, not %d: read the board again, then write", s.board.Rev, req.Rev))
+		return
+	}
+	id := h.nextID()
+	rev, _ := strconv.ParseInt(id, 10, 64)
+	s.board = board{Rev: rev, Lead: me, At: now(), Text: req.Text}
+	s.emit(sseOut{event: "notice", id: id, data: notice{Kind: noticeBoard, Peer: me, At: s.board.At}}, func(a *fakeAgent) bool { return a.addr != me })
+	writeJSON(w, 200, s.board)
 }
 
 func (h *fakeHub) history(w http.ResponseWriter, r *http.Request) {

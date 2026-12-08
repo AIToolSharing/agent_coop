@@ -30,10 +30,16 @@ func claudeCommand(args []string) []string {
 // agent, so that the shim of this process reads the same two values in whatever directory the
 // agent works later. owner is the process id of that Claude Code process, or 0 when coop does
 // not know it: COOP_OWNER lets the shim of a Claude process that this one starts (the agents
-// view, claude --bg) see that it is not the agent, and stay out of the session.
-func launchEnv(env map[string]string, session string, owner int, cfg func(map[string]string) config.Config) []string {
+// view, claude --bg) see that it is not the agent, and stay out of the session. lead is the
+// flag -l: only the flag makes a lead, so an agent that a lead starts with coop claude is no
+// lead.
+func launchEnv(env map[string]string, session string, owner int, lead bool, cfg func(map[string]string) config.Config) []string {
 	env = maps.Clone(env)
 	env["COOP_PUSH"] = "1"
+	delete(env, "COOP_LEAD")
+	if lead {
+		env["COOP_LEAD"] = "1"
+	}
 	delete(env, "COOP_OWNER")
 	if owner > 0 {
 		env["COOP_OWNER"] = strconv.Itoa(owner)
@@ -86,8 +92,8 @@ func repoSession(dir string) (session string, repo bool) {
 // cmdClaude starts Claude Code with the coop channel. Pushes reach the session only through
 // the channel flag during the research preview of channels. The session is COOP_SESSION
 // (coop -s <session> claude sets it), else the name of the git repository or of the directory
-// (repoSession).
-func cmdClaude(args []string, stderr io.Writer) int {
+// (repoSession). With lead (coop -l claude), the agent is the lead of the session.
+func cmdClaude(args []string, lead bool, stderr io.Writer) int {
 	argv := claudeCommand(args)
 	var session string
 	if os.Getenv("COOP_SESSION") == "" {
@@ -106,7 +112,7 @@ func cmdClaude(args []string, stderr io.Writer) int {
 	if runtime.GOOS == "windows" {
 		owner = 0
 	}
-	env := launchEnv(environ(), session, owner, func(env map[string]string) config.Config {
+	env := launchEnv(environ(), session, owner, lead, func(env map[string]string) config.Config {
 		return config.Load(env, config.DefaultEnvFile(), func(string) {}, cwd())
 	})
 	return replaceProcess(path, argv, env, stderr)

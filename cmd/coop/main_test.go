@@ -265,7 +265,7 @@ func TestLaunchEnvNamesTheSessionAndTheAgent(t *testing.T) {
 		}
 		return c
 	}
-	env := launchEnv(map[string]string{"PATH": "/bin", "COOP_SESSION": "old"}, "build-42", 0, load)
+	env := launchEnv(map[string]string{"PATH": "/bin", "COOP_SESSION": "old"}, "build-42", 0, false, load)
 	for _, kv := range []string{"PATH=/bin", "COOP_PUSH=1", "COOP_SESSION=build-42", "COOP_AGENT=from-dir"} {
 		if !slices.Contains(env, kv) {
 			t.Errorf("missing %s in %v", kv, env)
@@ -283,7 +283,7 @@ func TestLaunchEnvNamesTheSessionAndTheAgent(t *testing.T) {
 		}
 	}
 	// No session: nothing is named, and the agent gets no tools.
-	env = launchEnv(map[string]string{"PATH": "/bin"}, "", 0, load)
+	env = launchEnv(map[string]string{"PATH": "/bin"}, "", 0, false, load)
 	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "COOP_SESSION=") || e == "COOP_AGENT=from-dir" }) {
 		t.Errorf("no session, but %v", env)
 	}
@@ -293,11 +293,11 @@ func TestLaunchEnvNamesTheSessionAndTheAgent(t *testing.T) {
 // coop session that started this coop claude does not stay.
 func TestLaunchEnvNamesTheOwner(t *testing.T) {
 	load := func(map[string]string) config.Config { return config.Config{} }
-	env := launchEnv(map[string]string{"COOP_OWNER": "7"}, "s", 4242, load)
+	env := launchEnv(map[string]string{"COOP_OWNER": "7"}, "s", 4242, false, load)
 	if !slices.Contains(env, "COOP_OWNER=4242") || slices.Contains(env, "COOP_OWNER=7") {
 		t.Errorf("owner 4242: %v", env)
 	}
-	env = launchEnv(map[string]string{"COOP_OWNER": "7"}, "s", 0, load)
+	env = launchEnv(map[string]string{"COOP_OWNER": "7"}, "s", 0, false, load)
 	if slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "COOP_OWNER=") }) {
 		t.Errorf("no owner known, but %v", env)
 	}
@@ -594,6 +594,42 @@ func TestGlobalSessionFlagSetsTheSession(t *testing.T) {
 
 // The flag --orchestrator of v0.10.0 and before is gone; an old `coop hook` entry in the
 // settings of Claude Code exits 0, so that it does not stop the agent.
+// coop -l claude makes the agent the lead of its session. The flag, and nothing that the
+// process inherits, decides it: an agent that a lead starts with coop claude is no lead.
+func TestLeadFlagMakesTheLead(t *testing.T) {
+	load := func(map[string]string) config.Config { return config.Config{} }
+	isLead := func(env []string) bool { return slices.Contains(env, "COOP_LEAD=1") }
+	if !isLead(launchEnv(map[string]string{}, "s", 0, true, load)) {
+		t.Error("the flag did not name the lead")
+	}
+	if env := launchEnv(map[string]string{"COOP_LEAD": "1"}, "s", 0, false, load); slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, "COOP_LEAD=") }) {
+		t.Errorf("no flag, but %v", env)
+	}
+	cfg := config.Load(map[string]string{"COOP_LEAD": "1", "COOP_SESSION": "s"}, "", func(string) {}, t.TempDir())
+	if !cfg.Lead || !mcpOptions(cfg, nil).Lead {
+		t.Error("COOP_LEAD=1 does not reach the server")
+	}
+	if cfg := config.Load(map[string]string{"COOP_SESSION": "s"}, "", func(string) {}, t.TempDir()); cfg.Lead {
+		t.Error("an agent with no flag is the lead")
+	}
+	// The flag goes with claude, before or after -s. With no claude on the PATH the command
+	// stops there, which shows that it got as far as claude.
+	t.Setenv("PATH", t.TempDir())
+	for _, args := range [][]string{{"-l", "claude"}, {"-l", "-s", "build-42", "claude"}, {"-s", "build-42", "-l", "claude"}} {
+		t.Setenv("COOP_SESSION", "")
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "claude is not on the PATH") {
+			t.Fatalf("%v: code %d, stderr %q", args, code, errOut.String())
+		}
+	}
+	for _, args := range [][]string{{"-l"}, {"-l", "tui"}, {"-l", "version"}} {
+		var out, errOut bytes.Buffer
+		if code := run(args, &out, &errOut); code != 2 || errOut.Len() == 0 {
+			t.Fatalf("%v: code %d, stderr %q", args, code, errOut.String())
+		}
+	}
+}
+
 func TestTheOrchestratorFlagIsGoneAndAnOldHookPasses(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"--orchestrator", "claude", "pipe-1"}, &out, &errOut); code != 2 || !strings.Contains(errOut.String(), `unknown command "--orchestrator"`) {

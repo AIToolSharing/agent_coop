@@ -24,6 +24,8 @@ const usageText = `usage:
                                   is the name of the directory, a second one there is -2,
                                   -3, ...
   coop -s <session> claude [args] the same, in <session>
+  coop -l claude [args]           the same, as the lead of the session: the agent that
+                                  plans with you, writes the board and gives out the work
   coop tui                        show the sessions
   coop setup                      put the server coop into Claude Code (the join line
                                   and coop upgrade run it)
@@ -39,9 +41,15 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	// A global -s <session> names the session for this run, as COOP_SESSION does. It comes
-	// before the command, so that the arguments of claude stay its own.
-	if len(args) > 0 && (args[0] == "-s" || strings.HasPrefix(args[0], "-s=")) {
+	// The global flags come before the command, so that the arguments of claude stay its own.
+	// -s <session> names the session for this run, as COOP_SESSION does. -l makes the agent
+	// that `coop claude` starts the lead of its session.
+	lead := false
+	for len(args) > 0 && (args[0] == "-l" || args[0] == "-s" || strings.HasPrefix(args[0], "-s=")) {
+		if args[0] == "-l" {
+			lead, args = true, args[1:]
+			continue
+		}
 		session, inline := strings.CutPrefix(args[0], "-s=")
 		args = args[1:]
 		if !inline {
@@ -61,11 +69,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprint(stderr, usageText)
 		return 2
 	}
+	if lead && args[0] != "claude" {
+		fmt.Fprintln(stderr, "coop: -l goes with claude: coop -l claude")
+		return 2
+	}
 	switch args[0] {
 	case "login":
 		return cmdLogin(args[1:], stdout, stderr)
 	case "claude":
-		return cmdClaude(args[1:], stderr)
+		return cmdClaude(args[1:], lead, stderr)
 	case "tui":
 		return cmdTUI(args[1:], stderr)
 	case "setup":
