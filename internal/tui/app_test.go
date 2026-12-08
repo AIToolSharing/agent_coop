@@ -14,6 +14,7 @@ import (
 	"github.com/AIToolSharing/agent_coop/internal/model"
 	"github.com/AIToolSharing/agent_coop/internal/model/modeltest"
 	"github.com/AIToolSharing/agent_coop/internal/tui/view"
+	"github.com/AIToolSharing/agent_coop/internal/wire"
 )
 
 type fakeOp struct{ calls []string }
@@ -203,9 +204,17 @@ func TestViews(t *testing.T) {
 	contains(t, h.frame(), "coop · build-42 · threads", "OPEN ASKS (1)")
 	h.keys("1")
 	contains(t, h.frame(), "coop · build-42 · transcript")
-	// The activity view is gone: 3 changes nothing.
+	// 3 is the board. The fixture has none.
 	h.keys("3")
-	contains(t, h.frame(), "coop · build-42 · transcript")
+	contains(t, h.frame(), "coop · build-42 · board", "no board")
+	if strings.Contains(h.frame(), "follow ●") {
+		t.Error("the board view follows")
+	}
+	h.send(updatesMsg{{Event: &wire.Event{Kind: wire.EventBoard, Seq: 40, SID: "build-42", From: "alice@mac-1", Text: "# the plan\n## Goal\nship it", SentAt: modeltest.At(120)}}})
+	contains(t, h.frame(), "BOARD · rev 40 · lead alice@mac-1", "# the plan", "ship it", "★ alice@mac-1")
+	// The transcript says who wrote the board, on a line of its own.
+	h.keys("1")
+	contains(t, h.frame(), "coop · build-42 · transcript", "★ alice@mac-1 wrote the board (rev 40)")
 }
 
 func TestCommandDelete(t *testing.T) {

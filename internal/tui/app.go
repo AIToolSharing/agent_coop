@@ -39,6 +39,7 @@ type Options struct {
 const (
 	viewTranscript = "transcript"
 	viewThreads    = "threads"
+	viewBoard      = "board"
 	wheelLines     = 3
 	actionTimeout  = 10 * time.Second
 )
@@ -189,7 +190,11 @@ func (a *App) screen() screen {
 	if a.focus == "sidebar" {
 		cursor = a.cursor
 	}
-	s.sidebar = view.RenderSidebar(s.sums, agents, view.Selection{SID: a.sid, Cursor: cursor}, max(1, s.sidebarW-1), now)
+	sel := view.Selection{SID: a.sid, Cursor: cursor}
+	if s.v.Board != nil {
+		sel.Lead = s.v.Board.Lead
+	}
+	s.sidebar = view.RenderSidebar(s.sums, agents, sel, max(1, s.sidebarW-1), now)
 	s.mainW = max(20, a.width-s.sidebarW)
 	o := a.options(s.mainW)
 	// The rows that are not the body: the title, the prompt line and the hint line.
@@ -207,6 +212,8 @@ func (a *App) screen() screen {
 		top = a.helpTop
 	case a.view == viewThreads:
 		buf = a.threads.Render(s.v, o)
+	case a.view == viewBoard:
+		buf = view.RenderBoard(s.v)
 	default:
 		t := a.transcripts[a.sid]
 		if t == nil {
@@ -217,7 +224,7 @@ func (a *App) screen() screen {
 	}
 	s.pane = &view.Pane{Buf: buf, O: o}
 	s.end = s.pane.End(s.mainH)
-	s.following = a.follow && !a.help && a.view != viewThreads
+	s.following = a.follow && a.live()
 	if s.following {
 		top = s.end
 	}
@@ -443,6 +450,8 @@ func (a *App) key(k tea.KeyPressMsg) tea.Cmd {
 		a.view, a.top = viewTranscript, view.Anchor{}
 	case "2":
 		a.view, a.top = viewThreads, view.Anchor{}
+	case "3":
+		a.view, a.top = viewBoard, view.Anchor{}
 	case " ":
 		a.follow = !a.follow
 		if a.follow {
@@ -547,9 +556,13 @@ func (a *App) goTop(s screen) {
 	}
 }
 
+// live reports whether the main pane shows the transcript: the one view that grows at its
+// end, and that can follow the newest message.
+func (a *App) live() bool { return !a.help && a.view == viewTranscript }
+
 // goBottom follows the newest message in a live view; elsewhere it shows the last line.
 func (a *App) goBottom(s screen) {
-	if !a.help && a.view != viewThreads {
+	if a.live() {
 		a.follow = true
 		return
 	}
@@ -760,7 +773,7 @@ func (a *App) wheel(m tea.Mouse) tea.Cmd {
 	}
 	next := s.pane.Advance(s.top, delta)
 	// At the bottom of a live view the wheel follows again.
-	if delta > 0 && !a.help && a.view != viewThreads && !view.Before(next, s.end) {
+	if delta > 0 && a.live() && !view.Before(next, s.end) {
 		a.follow = true
 		return nil
 	}

@@ -101,7 +101,7 @@ var help = [][2]string{
 	{"esc", "close the preview or the help; clear the search and the agent filter"},
 	{"space", "follow the newest message on or off"},
 	{"[", "hide or show the sidebar"},
-	{"1 2", "views: transcript, threads"},
+	{"1 2 3", "views: transcript, threads, the board (the plan of the session)"},
 	{"mouse", "click selects, a second click opens the preview, the wheel scrolls"},
 	{"SEARCH", ""},
 	{"/", "search: enter jumps to the next message whose text contains it"},

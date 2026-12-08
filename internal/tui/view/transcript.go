@@ -19,7 +19,8 @@ func itemVisible(it model.Item, o Options) bool {
 	if it.Msg != nil {
 		return MsgVisible(it.Msg, o)
 	}
-	return o.System && (o.Agent == "" || it.Sys.Who == o.Agent)
+	// A write of the board shows also with the system lines off: it changes the plan.
+	return (o.System || it.Sys.Board) && (o.Agent == "" || it.Sys.Who == o.Agent)
 }
 
 type transcriptKey struct {
@@ -63,6 +64,11 @@ func (t *Transcript) Render(v *model.Session, o Options) Buffer {
 			t.closeBurst()
 			t.day = day
 			t.blocks = append(t.blocks, dayBlock(day))
+		}
+		if it.Sys != nil && it.Sys.Board {
+			t.closeBurst()
+			t.blocks = append(t.blocks, boardBlock(it, t.all))
+			continue
 		}
 		if it.Sys != nil {
 			if t.burstAt < 0 {
@@ -110,6 +116,22 @@ func burstBlock(items []model.Item, all bool) Block {
 			parts = append(parts, who+" "+it.Sys.Text)
 		}
 		return []Line{Fit(Line{Dim(Clock(items[0].At, o.loc()) + "  · "), Dim(strings.Join(parts, " · "))}, o.Width)}
+	}}
+}
+
+// boardBlock is a write of the board, on a line of its own. The revision is the sequence of
+// the item.
+func boardBlock(it model.Item, all bool) Block {
+	return Block{Render: func(o Options) []Line {
+		who := it.Sys.Who
+		if all {
+			who = it.SID + "/" + who
+		}
+		return []Line{Fit(Line{
+			Dim(Clock(it.At, o.loc()) + "  "),
+			Color("★ "+who+" "+it.Sys.Text+" (rev "+strconv.FormatInt(it.Seq, 10)+")", "yellow"),
+			Dim(" · 3 shows it"),
+		}, o.Width)}
 	}}
 }
 

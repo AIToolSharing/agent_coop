@@ -83,6 +83,9 @@ type Sidebar struct {
 type Selection struct {
 	SID    string
 	Cursor int // -1 when the sidebar has no focus
+	// Lead is the lead of the shown session: the agent that wrote its board. The agent list
+	// marks it with a star. Empty means no board.
+	Lead string
 }
 
 // SidebarWidth is the narrowest width that shows every row whole, at most maxWidth.
@@ -150,6 +153,9 @@ func RenderSidebar(sums []Summary, agents []*model.Agent, sel Selection, width i
 		icon, color := "○ ", "gray"
 		if a.Online {
 			icon, color = "● ", "green"
+		}
+		if a.Address == sel.Lead {
+			icon = "★ "
 		}
 		l := Line{Color(icon, color), Styled(strings.TrimRight(Cut(a.Address, nameW), " "), Style{Bold: true, Inverse: here}), S(" "), state}
 		if a.Waiting != nil {

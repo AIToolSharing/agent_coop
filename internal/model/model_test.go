@@ -59,6 +59,9 @@ func snapshot(s *model.Store) string {
 			}
 			fmt.Fprintf(&b, " msg #%s %s>%s %q reply=%s replies=%v\n", m.ID, m.From, m.To, m.Text, m.ReplyTo, r)
 		}
+		if v.Board != nil {
+			fmt.Fprintf(&b, " board rev=%d lead=%s at=%s %q\n", v.Board.Rev, v.Board.Lead, v.Board.At, v.Board.Text)
+		}
 		for _, q := range v.OpenAsks() {
 			fmt.Fprintf(&b, " ask #%s %s>%s since=%s %q\n", q.ID, q.From, q.To, q.Since, q.Question.Text)
 		}
@@ -154,6 +157,52 @@ func TestTheOrderOfArrivalDoesNotMatter(t *testing.T) {
 			rt.Fatalf("snapshot differs\n got:\n%s\nwant:\n%s", got, want)
 		}
 	})
+}
+
+// boardUpdates gives three versions of the board of the fixture's session: alice writes two,
+// then bob takes the lead.
+func boardUpdates() []model.Update {
+	ev := func(seq int64, from wire.Address, text string, claim bool) model.Update {
+		return model.Update{Event: &wire.Event{Kind: wire.EventBoard, Seq: seq, SID: sid, From: from.String(), Text: text, SentAt: at(float64(seq)), Claim: claim}}
+	}
+	return []model.Update{ev(20, alice, "plan 1", false), ev(21, alice, "plan 2", false), ev(22, bob, "plan of bob", true)}
+}
+
+// The board of a session is its newest board event, in whatever order the events arrive. The
+// timeline says who wrote each version.
+func TestTheBoardIsTheNewestBoardEvent(t *testing.T) {
+	s := load(append(fixture(), boardUpdates()...))
+	b := s.View(sid).Board
+	if b == nil || *b != (model.Board{Rev: 22, Lead: "bob@vps-2", At: at(22), Text: "plan of bob"}) {
+		t.Fatalf("board %+v", b)
+	}
+	if s.View(model.AllSessions).Board != nil || s.View("docs").Board != nil {
+		t.Fatal("a view with no board event has a board")
+	}
+	var sys []string
+	for _, it := range s.View(sid).Timeline {
+		if it.Sys != nil && it.Seq >= 20 {
+			sys = append(sys, fmt.Sprintf("%d %s %s", it.Seq, it.Sys.Who, it.Sys.Text))
+		}
+	}
+	want := []string{"20 alice@mac-1 wrote the board", "21 alice@mac-1 wrote the board", "22 bob@vps-2 took the lead and wrote the board"}
+	if fmt.Sprint(sys) != fmt.Sprint(want) {
+		t.Fatalf("system lines\n got %v\nwant %v", sys, want)
+	}
+	snap := snapshot(s)
+	if !strings.Contains(snap, ` board rev=22 lead=bob@vps-2`) {
+		t.Fatalf("the snapshot has no board:\n%s", snap)
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		perm := rapid.Permutation(append(fixture(), boardUpdates()...)).Draw(rt, "order")
+		if got := snapshot(load(perm)); got != snap {
+			rt.Fatalf("snapshot differs\n got:\n%s\nwant:\n%s", got, snap)
+		}
+	})
+	s.Apply(model.Update{Session: &wire.SessionUpdate{SID: sid, Record: nil}})
+	if s.View(sid).Board != nil {
+		t.Fatal("the deleted session still has a board")
+	}
 }
 
 func TestApplyingTheSameFactsAgainChangesNothing(t *testing.T) {

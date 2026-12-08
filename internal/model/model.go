@@ -92,8 +92,12 @@ type agentEvt struct {
 	a   *wire.Activity
 }
 
-// Sys is a system line of the timeline: who did what.
-type Sys struct{ Who, Text string }
+// Sys is a system line of the timeline: who did what. Board marks a write of the board: a
+// change of the plan, which a view must not fold into the other system lines.
+type Sys struct {
+	Who, Text string
+	Board     bool
+}
 
 // Item is one timeline entry: a message or a system line.
 type Item struct {
@@ -115,6 +119,15 @@ type Ask struct {
 	seq      int64
 }
 
+// Board is the plan of a session: its newest board event. Rev is the sequence of that event,
+// and Lead is the agent that wrote it.
+type Board struct {
+	Rev  int64
+	Lead string
+	At   string
+	Text string
+}
+
 // Session is the view of one session, or of every session (AllSessions).
 type Session struct {
 	SID      string
@@ -122,6 +135,8 @@ type Session struct {
 	Msgs     map[string]*Msg
 	Timeline []Item
 	Asks     map[string]*Ask
+	// Board is the board of the session, or nil. The view of every session has none.
+	Board *Board
 	// Version changes whenever the view changes, so renderers can cache.
 	Version int
 	// Reshaped changes when an item is inserted before the end of the timeline. A renderer
@@ -381,6 +396,16 @@ func (v *Session) applyEvent(e *wire.Event) {
 		if q := v.Asks[m.ID]; q != nil {
 			q.Question = m
 		}
+	case wire.EventBoard:
+		// The newest board event is the board, in whatever order the events arrive.
+		if !v.all && (v.Board == nil || e.Seq > v.Board.Rev) {
+			v.Board = &Board{Rev: e.Seq, Lead: e.From, At: e.SentAt, Text: e.Text}
+		}
+		text := "wrote the board"
+		if e.Claim {
+			text = "took the lead and " + text
+		}
+		v.insertItem(Item{Seq: e.Seq, At: e.SentAt, SID: e.SID, Sys: &Sys{Who: v.agent(e.SID, e.From, e.Seq).Address, Text: text, Board: true}})
 	case wire.EventActivity:
 		x := e.Activity
 		a := v.agent(e.SID, e.From, e.Seq)

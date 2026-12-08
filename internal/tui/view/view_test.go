@@ -275,6 +275,51 @@ func TestSidebarListsSessionsThenAgents(t *testing.T) {
 	}
 }
 
+// The board view shows the head and then each line of the board, whole. The sidebar marks the
+// lead of the session.
+func TestBoardViewShowsTheBoardAndTheSidebarMarksTheLead(t *testing.T) {
+	s := store()
+	if got := texts(render(view.RenderBoard(s.View("build-42")), opts(60))); len(got) != 1 || !strings.Contains(got[0], "no board") || !strings.Contains(got[0], "coop -l claude") {
+		t.Fatalf("a session with no board: %q", got)
+	}
+	if got := texts(render(view.RenderBoard(s.View(model.AllSessions)), opts(60))); len(got) != 1 || !strings.Contains(got[0], "open a session") {
+		t.Fatalf("the view of all sessions: %q", got)
+	}
+	long := strings.Repeat("word ", 30)
+	text := "# build-42: the users API\n\n## Goal\n" + long + "\n\tindented\n## Tasks of M1\n| T1 | users.ts | carol@mac-3 |"
+	s.Apply(model.Update{Event: &wire.Event{Kind: wire.EventBoard, Seq: 40, SID: "build-42", From: "alice@mac-1", Text: text, SentAt: modeltest.At(120)}})
+	v := s.View("build-42")
+	r := render(view.RenderBoard(v), opts(40))
+	checkShape(t, r, 40)
+	lines := texts(r)
+	joined := strings.Join(lines, "\n")
+	for _, want := range []string{"BOARD · rev 40", "lead alice@mac-1", "# build-42: the users API", "## Goal", "indented", "| T1 | users.ts | carol@mac-3 |"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in\n%s", want, joined)
+		}
+	}
+	// A long line wraps: no word of it is lost.
+	if n := strings.Count(joined, "word"); n != 30 {
+		t.Errorf("%d of the 30 words of the long line are there", n)
+	}
+	// A change of the plan must not hide in a folded run of system lines: the transcript
+	// gives it a line of its own, also with the system lines off.
+	for _, system := range []bool{true, false} {
+		o := opts(80)
+		o.System = system
+		var tr view.Transcript
+		got := strings.Join(texts(render(tr.Render(v, o), o)), "\n")
+		if !strings.Contains(got, "★ alice@mac-1 wrote the board (rev 40)") {
+			t.Errorf("system lines %v: the transcript does not show the board change:\n%s", system, got)
+		}
+	}
+	sb := view.RenderSidebar(view.Summaries(s, modeltest.Now), view.Listed(v), view.Selection{SID: "build-42", Cursor: -1, Lead: v.Board.Lead}, 40, modeltest.Now)
+	side := strings.Join(texts(sb.Rendered), "\n")
+	if !strings.Contains(side, "★ alice@mac-1") || strings.Contains(side, "★ bob") || !strings.Contains(side, "● bob@vps-2") {
+		t.Errorf("the sidebar does not mark the lead, and only the lead:\n%s", side)
+	}
+}
+
 func TestThreadsShowWholeMessagesByDepth(t *testing.T) {
 	v := store().View("build-42")
 	var th view.Threads
