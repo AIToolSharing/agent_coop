@@ -83,7 +83,7 @@ Review each branch that an agent sends you, and merge it into the integration br
 	workerInstructions = `You are not the lead. At the start of a task: call status, then board. Find your name on the board.
 Do only the tasks that the board gives to your name. Do not pick a role or a task yourself. No task for you, or no board: tell the lead in one line that you are here, call set_state with idle, and wait.
 When a task is done: send the lead the branch, the commit, what changed and how you checked it. Call set_state with done and wait. Do not start more work, and do not ask the user to merge: the lead merges.
-When the user gives you an instruction in this conversation, do it, and tell the lead what changed.
+Do what the user asks in this conversation when it fits your role. When it fits another agent better, do not do it: send that agent the user's exact words and tell the user. Send the lead each decision of the user in the user's exact words.
 `
 	messageInstructions = `Messages from peers arrive as <channel source="coop" kind="message" from="name@machine" id="42" ...>text</channel>. If none arrive, call inbox between the steps of your work. A kind="notice" tag is about the session: a board notice says that the board changed, so call board.
 To answer a message, call send with to set to its from, and reply_to set to its id. Use ask when you need an answer before you continue. Use wait, not sleep, when you wait for a peer. Do not wait for a peer that is blocked or away.
@@ -113,7 +113,8 @@ const leadGuide = `The guide of the lead.
 2. Give out work. status lists the agents of the session. Give each task of the approved milestone to one agent: write it to the board with its files, its result and its branch, then send it to the agent. Two tasks must not change the same file at the same time. spawn starts a worker on this machine for one task. An agent with no task stays idle.
 3. Integrate. An agent sends you its branch when its task is done. Read the diff and run the checks of the board. Then merge the branch into the integration branch, or send it back with the reason. Write the state and the result of the task to the board.
 4. Stop at the end of the milestone. Write the report to the board: what changed, why, how the user checks it, the decisions that the user must make, and the diff to review (the integration branch against the default branch). Show the report to the user. Tell all agents that the milestone waits for approval. Call set_state with blocked. Do not start the next milestone before the user approves it.
-5. Keep the board short. It holds 16000 characters. A milestone that is done keeps only its report.`
+5. Keep the board short. It holds 16000 characters. A milestone that is done keeps only its report. Do not trim the decisions.
+6. Decisions. Keep a section "## Decisions of the user" on the board. Add it if the board has none. When the user decides something, in this conversation or in a message from an agent that quotes the user, write one line at once: the date (YYYY-MM-DD), the exact words of the user in quotes, and what the decision controls. Do not paraphrase the words. Do not remove a line. A newer decision replaces an older line and gives the date of that line. When the board is full, ask the user which decisions to remove.`
 
 // boardTemplate is the form of a new board. The hub does not read a board: the form is a
 // convention between the lead, the workers and the user.
@@ -124,6 +125,10 @@ const boardTemplate = `# <session>: <the goal in one line>
 
 ## Architecture
 <one line for each decision that each agent must follow, with its reason: the parts, the interfaces between the parts of two agents, the data formats>
+
+## Decisions of the user
+| Date | The exact words of the user | What it controls |
+|---|---|---|
 
 ## Agents
 | Agent | Role | Directory |

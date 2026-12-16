@@ -75,6 +75,26 @@ func TestInstructionsAreShort(t *testing.T) {
 	}
 }
 
+// A decision of the user that only one machine knew caused a regression on another machine.
+// An instruction that the user gave to the wrong worker was done there, and then undone. So
+// the board keeps the decisions of the user in the user's words, and a worker sends work that
+// is not in its role to the agent that fits it better.
+func TestTheBoardKeepsTheDecisionsAndAWorkerForwardsWork(t *testing.T) {
+	const section = "## Decisions of the user"
+	if !strings.Contains(boardTemplate, section) || !strings.Contains(leadGuide, section) {
+		t.Errorf("the template or the guide of the lead has no %q", section)
+	}
+	wi := instructionsFor(false)
+	if strings.Contains(wi, "do it, and tell the lead what changed") {
+		t.Error("a worker is told to do each instruction of the user, also outside its role")
+	}
+	for _, want := range []string{"fits your role", "another agent", "exact words"} {
+		if !strings.Contains(wi, want) {
+			t.Errorf("the instructions of a worker do not contain %q", want)
+		}
+	}
+}
+
 func TestBoardGivesTheLeadTheTemplateAndTheGuide(t *testing.T) {
 	h := newFakeHub(t)
 	h.createSession("s")

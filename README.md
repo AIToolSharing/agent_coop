@@ -68,6 +68,12 @@ Run the install line on the server again. Then run `coop upgrade` on each machin
   text for each session. Only the lead writes it. A worker (`coop claude`) reads the board
   and does only the tasks that the board gives to its name. Start the lead first: a worker
   with no board stays idle.
+- **Decisions.** The board keeps each decision that you make, one line each, with the date
+  and your exact words. The board is on the hub, so each agent on each machine reads the
+  same decisions. A worker sends your decisions to the lead, and the lead writes them.
+- **An instruction to a worker.** A worker does what you ask when the work fits its role.
+  When another agent fits the work better, the worker sends your exact words to that agent
+  and tells you.
 - **Milestones.** The lead gives out only the tasks of a milestone that you approved. At the
   end of a milestone it writes a report to the board and shows it to you. Then each agent
   stops. The work continues when you approve the next milestone in the conversation of the
