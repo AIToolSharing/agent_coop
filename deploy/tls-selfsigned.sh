@@ -3,7 +3,7 @@
 # (Debian layout: sites-available, sites-enabled). install.sh runs it; by hand, as root:
 #   sudo /usr/local/lib/coop/tls-selfsigned.sh [port]      (default port 8443)
 # The hub listens on 127.0.0.1:8090 (deploy/coop.service); every client comes through TLS.
-# Clients trust the certificate by its fingerprint: `coop login https://<host>:<port> <secret>`
+# Clients trust the certificate by its fingerprint: `coop login https://<host>:<port> <code>`
 # shows the fingerprint and pins it. Safe to run again: it keeps an existing certificate.
 # Stdout is the fingerprint, and nothing else: install.sh puts it into the join line.
 set -euo pipefail

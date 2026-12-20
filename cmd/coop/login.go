@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,8 @@ import (
 	"github.com/AIToolSharing/agent_coop/internal/wire"
 )
 
-// errBadToken: the hub answered, and refused the secret.
-var errBadToken = errors.New("the hub refused the secret")
+// errBadToken: the hub answered, and refused the token.
+var errBadToken = errors.New("the hub refused the token of this machine: it was revoked, or the hub is new. Paste a new join line (sudo coop invite on the hub's server)")
 
 // hubIdentity is what the hub says of the token and of itself.
 type hubIdentity struct {
@@ -29,7 +30,7 @@ type hubIdentity struct {
 }
 
 // whoami asks the hub whether it accepts the token `<machine>.<secret>`: GET /v1/whoami gives
-// the version of the hub, and 401 for a secret that is not the hub's.
+// the version of the hub, and 401 for a token that is not valid.
 func whoami(ctx context.Context, c *http.Client, base, token string) (hubIdentity, error) {
 	var me hubIdentity
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/v1/whoami", nil)
@@ -62,33 +63,65 @@ func probeToken(ctx context.Context, c *http.Client, base, token string) error {
 	return err
 }
 
-// machineToken gives the token of this machine for the secret of the hub: `<hostname>.<secret>`,
-// with the hostname cut at its first dot and made a name. A secret that has a dot is a whole
-// token, `<machine>.<secret>`, and names the machine itself.
-func machineToken(secret, hostname string) (string, error) {
-	if strings.Contains(secret, ".") {
-		machine, _, _ := strings.Cut(secret, ".")
-		if !wire.IsToken(machine) {
-			return "", fmt.Errorf("%q is not a machine name: a-z, 0-9, - and _", machine)
+// splitCode gives the name of this machine and the code of the invite. The name is the
+// hostname, cut at its first dot and made a name. `<machine>.<code>` names the machine itself.
+func splitCode(arg, hostname string) (machine, code string, err error) {
+	machine, code, named := strings.Cut(arg, ".")
+	if !named {
+		code = arg
+		host, _, _ := strings.Cut(hostname, ".")
+		if machine = config.Name(host); machine == "" {
+			machine = "machine"
 		}
-		return secret, nil
 	}
-	if secret == "" {
-		return "", errors.New("the secret is empty")
+	if code == "" {
+		return "", "", errors.New("the code is empty")
 	}
-	host, _, _ := strings.Cut(hostname, ".")
-	machine := config.Name(host)
-	if machine == "" {
-		machine = "machine"
+	if !wire.IsToken(machine) {
+		return "", "", fmt.Errorf("%q is not a machine name: a-z, 0-9, - and _", machine)
 	}
-	return machine + "." + secret, nil
+	return machine, code, nil
 }
 
-// cmdLogin stores the hub address and the token of this machine in the credential file. It
-// removes COOP_OPERATOR_TOKEN, the second token of coop v0.13.0 and before.
+// joinHub uses the code of an invite and gives the token of this machine: POST /v1/join.
+func joinHub(ctx context.Context, c *http.Client, base, machine, code string) (string, error) {
+	body, err := json.Marshal(map[string]string{"machine": machine})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/v1/join", bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+code)
+	res, err := c.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("cannot reach %s: %w", base, err)
+	}
+	defer res.Body.Close()
+	var answer struct{ Token, Message string }
+	_ = json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&answer)
+	switch res.StatusCode {
+	case 200:
+		if name, secret, _ := strings.Cut(answer.Token, "."); name != machine || secret == "" {
+			return "", fmt.Errorf("%s gave no token", base)
+		}
+		return answer.Token, nil
+	case 401:
+		return "", errors.New("the hub refused the code: it is wrong, was used, or expired. Run sudo coop invite on the hub's server for a new one")
+	case 404:
+		return "", fmt.Errorf("%s is a hub of an older version: upgrade it", base)
+	case 409:
+		return "", fmt.Errorf("a machine %[1]s joined this hub before. If it is this one, run sudo coop revoke %[1]s on the hub's server. If not, take another name: coop login %[2]s <name>.<code>. The code is still valid", machine, base)
+	}
+	return "", fmt.Errorf("%s answered %d: %s", base, res.StatusCode, answer.Message)
+}
+
+// cmdLogin joins the hub with the code of an invite, and stores the hub address and the token
+// of this machine in the credential file. It removes COOP_OPERATOR_TOKEN, the second token of coop v0.13.0 and before.
 func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 {
-		fmt.Fprintln(stderr, "usage: coop login <url> <secret>")
+		fmt.Fprintln(stderr, "usage: coop login <url> <code>")
 		return 2
 	}
 	base := strings.TrimRight(args[0], "/")
@@ -97,7 +130,7 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	hostname, _ := os.Hostname()
-	token, err := machineToken(args[1], hostname)
+	machine, code, err := splitCode(args[1], hostname)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 2
@@ -105,11 +138,11 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	// A hub with a public certificate, or plain http, needs no pin. A self-signed certificate
-	// is pinned by its fingerprint after the token was accepted through it. With the
+	// is pinned by its fingerprint after the code was accepted through it. With the
 	// fingerprint in COOP_CERT_SHA256 (as the hub's host shows it), login checks the
-	// certificate before the token goes; without it, the first certificate is trusted.
-	values := map[string]string{"COOP_URL": base, "COOP_TOKEN": token, "COOP_CERT_SHA256": "", "COOP_OPERATOR_TOKEN": ""}
-	err = probeToken(ctx, &http.Client{}, base, token)
+	// certificate before the code goes; without it, the first certificate is trusted.
+	values := map[string]string{"COOP_URL": base, "COOP_CERT_SHA256": "", "COOP_OPERATOR_TOKEN": ""}
+	token, err := joinHub(ctx, &http.Client{}, base, machine, code)
 	if err != nil && pin.IsCertError(err) && strings.HasPrefix(base, "https://") {
 		fp, ferr := pin.Fingerprint(ctx, base)
 		if ferr != nil {
@@ -124,17 +157,17 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 				return 2
 			}
 			if w != fp {
-				fmt.Fprintf(stderr, "the hub's certificate has the fingerprint\n  %s\nnot the one of COOP_CERT_SHA256\n  %s\ncoop sent no token. Another server can be between this machine and the hub.\n", pin.Format(fp), pin.Format(w))
+				fmt.Fprintf(stderr, "the hub's certificate has the fingerprint\n  %s\nnot the one of COOP_CERT_SHA256\n  %s\ncoop sent no code. Another server can be between this machine and the hub.\n", pin.Format(fp), pin.Format(w))
 				return 1
 			}
 		}
 		pinned, _ := pin.Client(fp)
-		if err = probeToken(ctx, pinned, base, token); err == nil {
+		if token, err = joinHub(ctx, pinned, base, machine, code); err == nil {
 			values["COOP_CERT_SHA256"] = fp
 			if want != "" {
 				fmt.Fprintf(stdout, "the hub's certificate matches COOP_CERT_SHA256; its fingerprint is pinned for %s:\n  %s\n", base, pin.Format(fp))
 			} else {
-				fmt.Fprintf(stdout, "the hub's certificate is self-signed; its fingerprint is pinned for %s:\n  %s\n  compare it with the fingerprint the hub's host shows. If they differ, revoke the token.\n", base, pin.Format(fp))
+				fmt.Fprintf(stdout, "the hub's certificate is self-signed; its fingerprint is pinned for %s:\n  %s\n  compare it with the fingerprint the hub's host shows. If they differ, run sudo coop revoke there.\n", base, pin.Format(fp))
 			}
 		}
 	}
@@ -142,12 +175,12 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	values["COOP_TOKEN"] = token
 	file := config.DefaultEnvFile()
 	if err := config.UpdateEnvFile(file, values); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	machine, _, _ := strings.Cut(token, ".")
 	fmt.Fprintf(stdout, "wrote %s (mode 0600): this machine is %s to the hub %s\n", file, machine, base)
 	fmt.Fprintln(stdout, "next:  cd <project> && coop claude   # Claude Code in the session of the git repository")
 	fmt.Fprintln(stdout, "       coop tui                      # the sessions")

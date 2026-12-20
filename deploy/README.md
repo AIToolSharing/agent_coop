@@ -44,9 +44,8 @@ also the upgrade.
 |---|---|
 | `/usr/local/bin/coop` | the binary (the same one the machines run) |
 | `/var/lib/coop/dist/` | the release binaries of this version, one for each platform; a machine downloads its own |
-| `/var/lib/coop/coop.db` | every message and session (SQLite, WAL mode; readable by `coop` only) |
-| `/var/lib/coop/secret` | the secret of the hub, made at the first start (readable by `coop` only) |
-| `/etc/coop/join` | the join line (readable by root only) |
+| `/var/lib/coop/coop.db` | every message and session, and the hashes of the tokens (SQLite, WAL mode; readable by `coop` only) |
+| `/var/lib/coop/join-line` | the join line with no code in it; `coop invite` puts a new code into it |
 | `/etc/systemd/system/coop.service` | the service: `coop serve --listen 127.0.0.1:8090 --data /var/lib/coop` |
 | `/etc/coop/domain` | the domain, with `COOP_DOMAIN` |
 | `/etc/coop/tls/` | the self-signed certificate and key, with the self-signed TLS front |
@@ -77,7 +76,7 @@ The script picks the first that applies:
   `/etc/coop/tls/{cert,key}.pem` (self-signed, ten years), installs the nginx site from
   `nginx-coop.conf`, and prints the SHA-256 fingerprint of the certificate. The hub address
   is `https://<ip>:8443`. The join line then takes the device script from GitHub (curl does
-  not trust the certificate) and carries the fingerprint: `coop login` sends the secret only
+  not trust the certificate) and carries the fingerprint: `coop login` sends the code only
   to the certificate with that fingerprint, and pins it. `coop upgrade` works through the pin.
 - **None.** It says so. Install tailscale or nginx, or set `COOP_HOST`, and run the
   install line again.
@@ -91,34 +90,32 @@ Check the self-signed TLS front from another machine (`-k` only because the cert
 curl -sk -o /dev/null -w '%{http_code}\n' https://<host>:8443/v1/whoami   # 401
 ```
 
-## 4. The secret and the join line
+## 4. The machines
 
-The hub makes `/var/lib/coop/secret` at its first start. Every machine presents it: the
-token of a machine is `<machine>.<secret>`, and the machine is the hostname. One secret,
-every machine. The install line prints the join line with the address and the secret in it,
-and keeps it in `/etc/coop/join`:
+Each machine has its own token. A machine gets it one time, with the code of an invite:
 
 ```bash
-sudo cat /etc/coop/join
+sudo coop invite            # prints a join line for one machine, valid for one hour
+sudo coop invite --delete   # the same, and the machine may delete sessions
+sudo coop machines          # the machines that joined
+sudo coop revoke <machine>  # logs one machine out and frees its name
 ```
 
-On each machine, as the user that runs the agents (on Windows in Git Bash), paste the join
-line. It downloads the binary of the machine into `~/.local/bin`, then runs `coop login`,
-`coop setup` and `coop doctor`. It needs no root, and nothing logs in to the machine. The
-install line refuses root.
+The first install prints the first join line. On each machine, as the user that runs the
+agents (on Windows in Git Bash), paste its join line. It downloads the binary of the machine
+into `~/.local/bin`, then runs `coop login`, `coop setup` and `coop doctor`. It needs no
+root, and nothing logs in to the machine. The join line refuses root.
 
-By hand, with the binary on the machine: `coop login <hub address> <secret>`. To name the
-machine yourself: `coop login <hub address> <name>.<secret>`.
+By hand, with the binary on the machine: `coop login <hub address> <code>`. The machine gets
+its hostname as its name. To name it yourself: `coop login <hub address> <name>.<code>`.
 
-A new secret logs every machine out. To make one:
+The hub refuses a name that joined before, and the code stays valid. Revoke the old machine
+first, or select another name. To give a machine the right to delete sessions later, revoke
+it and join it again with `--delete`.
 
-```bash
-sudo rm /var/lib/coop/secret /etc/coop/join
-sudo systemctl restart coop
-```
-
-Then run the install line again (it prints the new join line) and paste the new join line on
-each machine.
+After 30 refused logins from one address, the hub refuses that address for a time, also with
+a valid token. It takes the address from `X-Real-IP`, which the nginx site sets. Another
+reverse proxy on the host must set it too. Without it the hub has no such limit.
 
 On a machine where coop was set up as root, `agent-user.sh` moves it to a user `agent` (see
 the head of the script; `-n` shows the steps):
@@ -169,13 +166,14 @@ allows.
 
 Then restart each open `coop tui` and each agent session.
 
-From v0.16.0 or older: the tokens of that hub stop at v0.17.0. Paste the new join line on
-each machine once (or `coop login <hub address> <secret>`). The copy of coop that root kept
+From v0.20.0 or older: the one secret of that hub stops, and each machine must join again.
+Run `sudo coop invite` on the server one time for each machine, and paste the line there. The
+install line removes `/var/lib/coop/secret` and `/etc/coop/join`. The copy of coop that root kept
 for the TUI is not needed: `sudo rm /usr/local/libexec/coop`.
 
 ## Backup
 
-The whole state is `/var/lib/coop/coop.db` and `/var/lib/coop/secret`. Copy the database
+The whole state is `/var/lib/coop/coop.db`. Copy the database
 with SQLite's own backup, which is safe while the hub runs:
 
 ```bash

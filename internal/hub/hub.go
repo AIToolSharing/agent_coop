@@ -11,7 +11,6 @@ package hub
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"slices"
@@ -74,20 +73,20 @@ type Limit struct {
 // normal use.
 type Limits struct {
 	Join, Msg, Activity Limit
+	// Fail is the limit of refused tokens and codes per client address.
+	Fail Limit
 }
 
-// DefaultLimits are the limits of the TypeScript hub.
+// DefaultLimits are the limits of the TypeScript hub, and Fail.
 var DefaultLimits = Limits{
 	Join:     Limit{Burst: 10, PerSecond: 1},
 	Msg:      Limit{Burst: 30, PerSecond: 5},
 	Activity: Limit{Burst: 120, PerSecond: 20},
+	Fail:     Limit{Burst: 30, PerSecond: 0.5},
 }
 
 // Options configures a Hub.
 type Options struct {
-	// Secret is what every machine presents: the bearer token is `<machine>.<secret>`. A hub
-	// with an empty secret accepts no request.
-	Secret string
 	// Ping is the interval of the SSE ping, and of the check of each live connection's token
 	// and session. Zero means 15 s.
 	Ping time.Duration
@@ -195,9 +194,7 @@ type HistoryQuery struct {
 }
 
 // Owner is the machine that sent a request.
-type Owner struct {
-	Name string
-}
+type Owner = store.Machine
 
 // Sink is where a connection's server-sent events go. The hub calls it from one goroutine.
 type Sink interface {
@@ -210,12 +207,12 @@ type Sink interface {
 
 // Hub applies the rules over one store.
 type Hub struct {
-	st             *store.Store
-	opt            Options
-	join, msg, act *limiter
-	mu             sync.Mutex
-	conns          map[string]*Conn // live connections, by presence key
-	feeds          map[*feed]struct{}
+	st                   *store.Store
+	opt                  Options
+	join, msg, act, fail *limiter
+	mu                   sync.Mutex
+	conns                map[string]*Conn // live connections, by presence key
+	feeds                map[*feed]struct{}
 	// out holds the processes that the operator took out of a session (Only): session, then
 	// the instance of the join. Allow lets them in again.
 	// ponytail: in memory only, so a restart of the hub also lets them in; put it in the
@@ -243,6 +240,7 @@ func New(st *store.Store, opt Options) *Hub {
 		Join:     pick(opt.Limits.Join, DefaultLimits.Join),
 		Msg:      pick(opt.Limits.Msg, DefaultLimits.Msg),
 		Activity: pick(opt.Limits.Activity, DefaultLimits.Activity),
+		Fail:     pick(opt.Limits.Fail, DefaultLimits.Fail),
 	}
 	return &Hub{
 		st:    st,
@@ -250,6 +248,7 @@ func New(st *store.Store, opt Options) *Hub {
 		join:  newLimiter(opt.Limits.Join, opt.Now),
 		msg:   newLimiter(opt.Limits.Msg, opt.Now),
 		act:   newLimiter(opt.Limits.Activity, opt.Now),
+		fail:  newLimiter(opt.Limits.Fail, opt.Now),
 		conns: map[string]*Conn{},
 		feeds: map[*feed]struct{}{},
 	}
@@ -284,17 +283,74 @@ func (h *Hub) Presence(key string) (wire.PresenceRecord, bool) {
 	return c.presence(), true
 }
 
-// Auth gives the machine of a bearer token `<machine>.<secret>`.
-func (h *Hub) Auth(header string) (Owner, error) {
-	token, ok := strings.CutPrefix(header, "Bearer ")
-	if ok {
-		name, secret, found := strings.Cut(token, ".")
-		if found && wire.IsToken(name) && h.opt.Secret != "" &&
-			subtle.ConstantTimeCompare([]byte(secret), []byte(h.opt.Secret)) == 1 {
-			return Owner{Name: name}, nil
-		}
+// checked runs verify for a client at addr, and counts a refused token or code. After too many
+// of them the address must wait, also with a valid token: an answer would tell a guess from a
+// hit. An empty addr has no limit (see clientAddr in internal/api).
+func (h *Hub) checked(addr string, verify func() error) error {
+	if addr != "" && !h.fail.left(addr) {
+		return errf("rate_limited", "too many refused logins from this address: wait a minute")
 	}
-	return Owner{}, errf("unauthorized", "missing or invalid token")
+	err := verify()
+	var he *Error
+	if addr != "" && errors.As(err, &he) && he.Code == "unauthorized" {
+		h.fail.take(addr)
+	}
+	return err
+}
+
+// Auth gives the machine of a bearer token `<machine>.<secret>`, sent from addr.
+func (h *Hub) Auth(header, addr string) (Owner, error) {
+	var owner Owner
+	err := h.checked(addr, func() error {
+		token, _ := strings.CutPrefix(header, "Bearer ")
+		m, ok, err := h.st.VerifyToken(token)
+		if err != nil {
+			return storeErr(err)
+		}
+		if !ok {
+			return errf("unauthorized", "missing or invalid token")
+		}
+		owner = m
+		return nil
+	})
+	return owner, err
+}
+
+// AuthDownload accepts a token, and also the code of an invite: a new machine downloads coop
+// before it can join. The code stays valid.
+func (h *Hub) AuthDownload(header, addr string) error {
+	code, _ := strings.CutPrefix(header, "Bearer ")
+	if strings.Contains(code, ".") {
+		_, err := h.Auth(header, addr)
+		return err
+	}
+	return h.checked(addr, func() error {
+		ok, err := h.st.InviteValid(code, h.now())
+		if err != nil {
+			return storeErr(err)
+		}
+		if !ok {
+			return errf("unauthorized", "missing or invalid token")
+		}
+		return nil
+	})
+}
+
+// Redeem gives a new machine its token for the code of an invite.
+func (h *Hub) Redeem(header, addr, machine string) (token string, err error) {
+	code, _ := strings.CutPrefix(header, "Bearer ")
+	err = h.checked(addr, func() error {
+		var err error
+		token, err = h.st.Redeem(code, machine, h.now())
+		switch {
+		case errors.Is(err, store.ErrBadCode):
+			return errf("unauthorized", "the code is wrong, was used, or expired")
+		case errors.Is(err, store.ErrNameTaken):
+			return errf("conflict", "a machine %s joined this hub before", machine)
+		}
+		return storeErr(err)
+	})
+	return token, err
 }
 
 // --- Connections -------------------------------------------------------------------------------
@@ -308,6 +364,7 @@ type item struct {
 // Conn is one live agent stream. The hub's mutex guards every field after the constants.
 type Conn struct {
 	sid      string
+	owner    Owner
 	me       wire.Address
 	key      string
 	instance string
@@ -368,7 +425,8 @@ type Joined struct {
 }
 
 // Join checks a join and reserves the name. A Joined must be followed by Run.
-func (h *Hub) Join(machine, sid string, q StreamQuery, lastEventID string) (*Joined, error) {
+func (h *Hub) Join(owner Owner, sid string, q StreamQuery, lastEventID string) (*Joined, error) {
+	machine := owner.Name
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
@@ -409,7 +467,7 @@ func (h *Hub) Join(machine, sid string, q StreamQuery, lastEventID string) (*Joi
 		old.close("replaced")
 	}
 	c := &Conn{
-		sid: sid, me: me, key: key, instance: q.Instance,
+		sid: sid, owner: owner, me: me, key: key, instance: q.Instance,
 		host: q.Host, cwd: q.Cwd, client: wire.Client{Name: q.ClientName, Version: q.ClientVersion},
 		joinedAt: h.now(), resumed: old != nil,
 		out:   make(chan item, 256),
@@ -507,11 +565,15 @@ func (h *Hub) deliver(c *Conn, it item, sink Sink) bool {
 	return true
 }
 
-// sweep checks what another process may have changed: the session. It gives false when the
-// stream must end.
+// sweep checks what another process may have changed: the token and the session. It gives
+// false when the stream must end.
 func (h *Hub) sweep(c *Conn) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if ok, err := h.st.Joined(c.owner); err == nil && !ok {
+		c.close("revoked")
+		return false
+	}
 	if _, ok, err := h.st.Session(c.sid); err == nil && !ok {
 		c.close("closed")
 		return false
@@ -957,8 +1019,8 @@ func (h *Hub) feedSession(row store.SessionRow) {
 // AdminFeed sends the watch feed to sink until ctx ends or the token is revoked: the
 // current sessions, then `snapshot sessions`; the live presence, then `snapshot presence`;
 // every stored event from fromSeq; then every change as it happens.
-func (h *Hub) AdminFeed(ctx context.Context, name string, sink Sink, fromSeq int64) {
-	f := &feed{name: name, out: make(chan feedItem, 1024), done: make(chan struct{})}
+func (h *Hub) AdminFeed(ctx context.Context, owner Owner, sink Sink, fromSeq int64) {
+	f := &feed{name: owner.Name, out: make(chan feedItem, 1024), done: make(chan struct{})}
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
@@ -1037,6 +1099,9 @@ func (h *Hub) AdminFeed(ctx context.Context, name string, sink Sink, fromSeq int
 			}
 		case <-ticker.C:
 			if sink.Ping() != nil {
+				return
+			}
+			if ok, err := h.st.Joined(owner); err == nil && !ok {
 				return
 			}
 		}

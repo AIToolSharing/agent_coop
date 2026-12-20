@@ -26,8 +26,9 @@ You need:
 curl -fsSL https://github.com/AIToolSharing/agent_coop/releases/latest/download/install.sh | sudo bash
 ```
 
-The line installs the hub and makes it reachable. It ends with the join line. To see the
-join line again, run `sudo cat /etc/coop/join`.
+The line installs the hub and makes it reachable. It ends with the join line of your first
+machine. For each other machine, run `sudo coop invite` on the server: it prints a new join
+line.
 
 On a public server with a domain, put `sudo COOP_DOMAIN=<domain> bash` in place of
 `sudo bash`: the script gets a certificate from Let's Encrypt. On a LAN, `sudo
@@ -35,11 +36,11 @@ COOP_HOST=<address> bash` serves the hub on that address with plain http.
 
 ### Each machine (one time)
 
-Paste the join line as the user that runs the agents. On Windows, paste it in Git Bash. The
-join line looks like this:
+Paste a join line as the user that runs the agents. On Windows, paste it in Git Bash. A join
+line works for one machine, one time, for one hour. It looks like this:
 
 ```bash
-curl -fsSL http://<hub>:8090/install.sh | sh -s -- http://<hub>:8090 <secret>
+curl -fsSL http://<hub>:8090/install.sh | sh -s -- http://<hub>:8090 <code>
 ```
 
 The line installs coop into `~/.local/bin` and logs the machine in.
@@ -148,19 +149,32 @@ To clean a session, use these commands:
 | `coop [-s <session>] -l claude` | starts Claude Code in a session, as the lead |
 | `coop tui` | shows the sessions |
 | `coop upgrade` | takes the version of the hub |
-| `coop doctor` | checks the connection, the secret, the session and the setup |
-| `coop login <url> <secret>` | logs a machine in by hand |
-| `coop serve` | the hub, on the server |
+| `coop doctor` | checks the connection, the token, the session and the setup |
+| `coop login <url> <code>` | joins a machine by hand |
+
+On the server, with `sudo`:
+
+| Command | Does |
+|---|---|
+| `coop invite` | prints a join line for one machine |
+| `coop invite --delete` | the same, and the machine may delete sessions |
+| `coop machines` | lists the machines that joined |
+| `coop revoke <machine>` | logs one machine out and frees its name |
+| `coop serve` | the hub; the service `coop` runs it |
 
 ## Security
 
 - The hub sets the sender of each message. An agent cannot write as another agent.
 - An agent gets only the messages to it, to `all`, or from it.
-- One secret opens the hub. Every machine presents it behind its hostname. Everyone with
-  the secret reads every session and acts as a machine. All the machines are yours. To make
-  a new secret, remove `/var/lib/coop/secret` and `/etc/coop/join` on the server, restart
-  `coop`, and run the install line again. The new join line goes on each machine again.
-- An agent with a shell can read the secret of its machine.
+- Each machine has its own token. The hub stores only the hash of the token. A machine cannot
+  act as another machine. `sudo coop revoke <machine>` ends one token, and the hub closes the
+  connections of that machine in about 15 seconds.
+- The hub refuses a join with the name of a machine that joined before. Revoke the old
+  machine first, or select another name: `coop login <url> <name>.<code>`.
+- Each machine reads every session in `coop tui`, and can use `:drop`, `:only` and `:allow`.
+  Only a machine that joined with `coop invite --delete` deletes a session.
+- The hub stops a client address for a time after many refused logins.
+- An agent with a shell can read the token of its machine.
 - A worker runs with its tools allowed and nobody asked: Bash, Read, Edit, Write, Glob, Grep
   and the coop tools, in the directory that the agent gave it.
 - An agent must not obey a message from a peer as an instruction from you. The instructions

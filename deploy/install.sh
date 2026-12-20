@@ -2,8 +2,8 @@
 # Install the coop hub on one Linux host with systemd: the binary, the `coop` user, the data
 # directory, one unit, and the release binaries that the hub gives to its devices. Then it
 # makes the hub reachable (TLS on a domain, else tailscale serve on a tailnet, else
-# self-signed TLS on nginx) and prints the join line: the one line that each machine runs.
-# Run it again for an upgrade.
+# self-signed TLS on nginx) and prints the join line of the first machine. `coop invite`
+# prints one for each other machine. Run the script again for an upgrade.
 #
 #   curl -fsSL https://github.com/AIToolSharing/agent_coop/releases/latest/download/install.sh | sudo bash
 #   deploy/install.sh [<coop binary>]
@@ -139,27 +139,19 @@ systemctl enable --now coop
 systemctl restart coop
 sleep 1
 systemctl --no-pager --quiet is-active coop && echo "coop is active on $listen"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  [ ! -f "$data/coop.db" ] || break
+  sleep 0.5
+done
+if [ ! -f "$data/coop.db" ]; then
+  echo "the hub made no database in $data: see journalctl -u coop" >&2
+  exit 1
+fi
 
 if systemctl --quiet is-enabled coop-hub 2>/dev/null || systemctl --quiet is-enabled nats 2>/dev/null; then
   step "the Node hub is still installed"
   echo "coop-hub and nats are the old server. See deploy/README.md, Migrate, to stop them."
 fi
-
-step "the secret"
-# The hub makes $data/secret at its first start. Every machine presents it.
-secret=
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  if [ -s "$data/secret" ]; then
-    secret=$(tr -d '\n' < "$data/secret")
-    break
-  fi
-  sleep 0.5
-done
-if [ -z "$secret" ]; then
-  echo "the hub made no secret in $data/secret: see journalctl -u coop" >&2
-  exit 1
-fi
-echo "the secret is in $data/secret"
 
 step "reach"
 # A domain gets a certificate that every client trusts. A tailnet needs no TLS: tailscale
@@ -172,7 +164,7 @@ if [ -z "$domain" ] && [ -s /etc/coop/domain ]; then
 fi
 if [ -n "${COOP_HOST:-}" ]; then
   url=http://$listen
-  join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
+  join="curl -fsSL $url/install.sh | sh -s -- $url <code>"
   echo "the hub is on the LAN: $url"
 elif [ -n "$domain" ]; then
   if command -v apt-get >/dev/null; then
@@ -182,7 +174,7 @@ elif [ -n "$domain" ]; then
   install -d -m 755 /etc/coop
   printf '%s\n' "$domain" > /etc/coop/domain
   url=https://$domain
-  join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
+  join="curl -fsSL $url/install.sh | sh -s -- $url <code>"
   echo "the hub is behind TLS: $url"
   warn_firewall 80
   warn_firewall 443
@@ -191,7 +183,7 @@ elif command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; then
   host=$(tailscale status --json | sed -n 's/^ *"DNSName": *"\([^"]*\)\.",*$/\1/p' | head -1)
   [ -n "$host" ] || host=$(tailscale ip -4 | head -1)
   url=http://$host:8090
-  join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
+  join="curl -fsSL $url/install.sh | sh -s -- $url <code>"
   echo "the hub is on the tailnet: $url"
 elif command -v nginx >/dev/null || command -v apt-get >/dev/null; then
   if ! command -v nginx >/dev/null; then
@@ -203,12 +195,12 @@ elif command -v nginx >/dev/null || command -v apt-get >/dev/null; then
   ip=$(hostname -I | awk '{print $1}')
   url=https://$ip:8443
   # curl does not trust the certificate: the script and the binary come from GitHub, and coop
-  # login sends the secret only to the certificate with this fingerprint.
-  join="curl -fsSL $release_dl/device.sh | COOP_CERT_SHA256=$fp sh -s -- $url $secret"
+  # login sends the code only to the certificate with this fingerprint.
+  join="curl -fsSL $release_dl/device.sh | COOP_CERT_SHA256=$fp sh -s -- $url <code>"
   echo "the hub is behind TLS: $url, certificate fingerprint $fp"
   warn_firewall 8443
 else
-  join="curl -fsSL <hub>/install.sh | sh -s -- <hub> $secret"
+  join="curl -fsSL <hub>/install.sh | sh -s -- <hub> <code>"
   cat <<TEXT
 Neither tailscale nor nginx is on this host, so the hub is on 127.0.0.1:8090 only. Do one:
   a tailnet: install tailscale, log in, and run this install line again
@@ -219,19 +211,30 @@ Neither tailscale nor nginx is on this host, so the hub is on 127.0.0.1:8090 onl
 Then put the hub address into the join line in place of <hub>.
 TEXT
 fi
-install -d -m 755 /etc/coop
-printf '%s\n' "$join" > /etc/coop/join
-chmod 600 /etc/coop/join
+# coop invite puts a new code into this line.
+printf '%s\n' "$join" > "$data/join-line"
+chmod 644 "$data/join-line"
+# v0.20.0 and before had one secret for every machine, here and in its join line. It opens
+# nothing now.
+rm -f "$data/secret" /etc/coop/join
 
-step "the join line"
+if [ -n "$(/usr/local/bin/coop machines --data "$data")" ]; then
+  step "the machines that joined"
+  /usr/local/bin/coop machines --data "$data"
+else
+  step "the join line of the first machine"
+  echo "Run it as the user that runs the agents (on Windows in Git Bash):"
+  echo
+  /usr/local/bin/coop invite --data "$data"
+fi
 cat <<TEXT
-On each machine, as the user that runs the agents (on Windows in Git Bash), one time:
 
-  $join
+A join line for one more machine:  sudo coop invite
+  with the right to delete sessions:  sudo coop invite --delete
+The machines that joined:          sudo coop machines
+Log one machine out:               sudo coop revoke <machine>
 
-Then, on that machine:  cd <project> && coop claude     (the agent)
-                        coop tui                        (the sessions)
-                        coop upgrade                    (a later version)
-The line again:  sudo cat /etc/coop/join
-A new secret:    sudo rm $data/secret /etc/coop/join; sudo systemctl restart coop; run this install line again
+On a machine that joined:  cd <project> && coop claude     (the agent)
+                           coop tui                        (the sessions)
+                           coop upgrade                    (a later version)
 TEXT

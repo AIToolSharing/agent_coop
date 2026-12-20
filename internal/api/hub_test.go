@@ -70,17 +70,15 @@ func TestHub(t *testing.T) {
 }
 
 func (x *hubSuite) authentication(t *testing.T) {
-	// The token is `<machine>.<secret>`: the secret of the hub, behind the name of the machine.
-	t.Run("a request without the secret gets 401", func(t *testing.T) {
+	// The token is `<machine>.<secret>`, and each machine has its own secret.
+	t.Run("a request without a valid token gets 401", func(t *testing.T) {
 		sid := x.session(t)
-		for _, bad := range []string{"nope", "mac-1.wrong-secret", "mac-1." + testSecret + "x", "Mac 1." + testSecret, "." + testSecret, testSecret} {
+		_, secret, _ := strings.Cut(x.mac1.token, ".")
+		// The secret of mac-1 does not open the hub behind another name, also a name that joined.
+		for _, bad := range []string{"nope", "mac-1.", "mac-1.wrong-secret", "mac-1." + secret + "x", "Mac 1." + secret, "." + secret, secret, "vps-2." + secret, "other." + secret} {
 			wantStatus(t, 401)(api{x.h.base, bad}.view(sid, "a"))
 		}
 		wantStatus(t, 401)(fetch(x.h.base + "/v1/sessions/" + sid))
-		// A hub with no secret accepts no request.
-		none := startHub(t, limits{}, options{secret: " "})
-		wantStatus(t, 401)(api{none.base, "mac-1. "}.view(sid, "a"))
-		wantStatus(t, 401)(api{none.base, "mac-1."}.view(sid, "a"))
 	})
 
 	t.Run("whoami names the machine of the token", func(t *testing.T) {
@@ -626,7 +624,7 @@ func (x *hubSuite) autoCreate(t *testing.T) {
 func (x *hubSuite) adminAPI(t *testing.T) {
 	adm := admin{x.h.base, x.h.token("matt")}
 
-	t.Run("without the secret, the admin routes are 401", func(t *testing.T) {
+	t.Run("without a token, the admin routes are 401", func(t *testing.T) {
 		for _, tok := range []string{"nope", "matt.wrong", ""} {
 			body := wantStatus(t, 401)(admin{x.h.base, tok}.sessions())
 			if m := parse[errBody](t, body).Message; m != "missing or invalid token" {
@@ -722,7 +720,7 @@ func (x *hubSuite) adminAPI(t *testing.T) {
 func (x *hubSuite) adminFeed(t *testing.T) {
 	adm := admin{x.h.base, x.h.token("viewer")}
 
-	t.Run("without the secret, there is no feed", func(t *testing.T) {
+	t.Run("without a token, there is no feed", func(t *testing.T) {
 		wantStatus(t, 401)(admin{x.h.base, "viewer.wrong"}.stream().result())
 	})
 

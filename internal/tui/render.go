@@ -250,14 +250,17 @@ func (a *App) command(line string, s screen) tea.Cmd {
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), actionTimeout)
 				defer cancel()
-				n := 0
+				n, why := 0, ""
 				for _, sid := range empty {
-					// The hub refuses a session that an agent joined in the meantime.
-					if a.op.DeleteSession(ctx, sid) == nil {
+					// The hub refuses a session that an agent joined in the meantime, and each
+					// session when this machine may not delete.
+					if err := a.op.DeleteSession(ctx, sid); err != nil {
+						why = ": " + err.Error()
+					} else {
 						n++
 					}
 				}
-				return statusMsg("deleted " + strconv.Itoa(n) + " of " + strconv.Itoa(len(empty)) + " sessions")
+				return statusMsg("deleted " + strconv.Itoa(n) + " of " + strconv.Itoa(len(empty)) + " sessions" + why)
 			}
 		})
 	case "drop", "only", "allow":

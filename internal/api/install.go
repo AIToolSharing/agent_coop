@@ -20,7 +20,7 @@ var InstallScript []byte
 var binaryRE = regexp.MustCompile(`^coop-[a-z0-9]+-[a-z0-9]+(\.exe)?$`)
 
 // install serves what a device needs to install coop: the script, with no secret, and the
-// binaries of the hub's version, with the secret. It reports whether the path is one of
+// binaries of the hub's version, with a token or the code of an invite. It reports whether the path is one of
 // these.
 func (s *Server) install(w http.ResponseWriter, r *http.Request) bool {
 	name, binary := strings.CutPrefix(r.URL.Path, "/dl/")
@@ -37,7 +37,7 @@ func (s *Server) install(w http.ResponseWriter, r *http.Request) bool {
 		_, _ = w.Write(InstallScript)
 		return true
 	}
-	if _, err := s.auth(r); err != nil {
+	if err := s.hub.AuthDownload(r.Header.Get("Authorization"), clientAddr(r)); err != nil {
 		writeHubError(w, err)
 		return true
 	}

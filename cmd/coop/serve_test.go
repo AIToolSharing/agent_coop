@@ -3,11 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -54,63 +54,81 @@ func TestServeListensAndStopsWithTheContext(t *testing.T) {
 	}
 }
 
-// secretOf reads the secret that a hub made in its data directory.
-func secretOf(t *testing.T, data string) string {
+// joinAs makes an invite with coop invite, as on the host of the hub, and gives the token that
+// the hub at base gives for it.
+func joinAs(t *testing.T, base, data, machine string) string {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(data, secretName))
+	var out, errOut bytes.Buffer
+	if code := run([]string{"invite", "--data", data}, &out, &errOut); code != 0 {
+		t.Fatalf("invite: %s", errOut.String())
+	}
+	fields := strings.Fields(out.String())
+	token, err := joinHub(context.Background(), http.DefaultClient, base, machine, fields[len(fields)-1])
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.TrimSpace(string(b))
+	return token
 }
 
-// The hub makes its secret at the first start and keeps it: the file <data>/secret, for the
-// owner only. Every machine presents it behind its name. A file that holds no secret stops
-// the hub.
-func TestServeMakesItsSecretOnceAndKeepsIt(t *testing.T) {
+// The commands of the hub's host work on the database while the hub runs: an invite joins a
+// machine, machines lists it, and revoke ends its token.
+func TestInviteMachinesAndRevokeWorkOnARunningHub(t *testing.T) {
 	data := t.TempDir()
-	start := func() (secret string, stderr string) {
-		t.Helper()
-		ready := make(chan string, 1)
-		serveReady = func(addr string) { ready <- addr }
-		t.Cleanup(func() { serveReady = nil })
-		ctx, cancel := context.WithCancel(context.Background())
-		var errOut bytes.Buffer
-		done := make(chan int, 1)
-		go func() { done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--data", data}, &errOut) }()
-		addr := <-ready
-		secret = secretOf(t, data)
-		req, _ := http.NewRequest(http.MethodGet, "http://"+addr+"/v1/whoami", nil)
-		req.Header.Set("Authorization", "Bearer laptop."+secret)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(res.Body)
-		res.Body.Close()
-		if res.StatusCode != 200 || !strings.Contains(string(body), `"machine":"laptop"`) {
-			t.Fatalf("whoami with the secret: %d %s", res.StatusCode, body)
-		}
-		cancel()
-		<-done
-		return secret, errOut.String()
+	command := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		code := run(append([]string{args[0], "--data", data}, args[1:]...), &out, &errOut)
+		return code, out.String(), errOut.String()
 	}
-	first, stderr := start()
-	if len(first) < 40 || strings.ContainsAny(first, ".+/=") || !strings.Contains(stderr, "made "+filepath.Join(data, secretName)) {
-		t.Fatalf("first start: secret %q, stderr %q", first, stderr)
+	// Before the hub starts there is no database, and the command makes none.
+	if code, _, stderr := command("invite"); code != 1 || !strings.Contains(stderr, "no hub on this host") {
+		t.Fatalf("no hub: %d %q", code, stderr)
 	}
-	if info, err := os.Stat(filepath.Join(data, secretName)); err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
-		t.Fatalf("secret file: %v %v", info, err)
+	if _, err := os.Stat(filepath.Join(data, dbName)); !os.IsNotExist(err) {
+		t.Fatalf("invite made a database: %v", err)
 	}
-	if again, stderr := start(); again != first || strings.Contains(stderr, "made ") {
-		t.Fatalf("second start: secret %q (first %q), stderr %q", again, first, stderr)
+	ready := make(chan string, 1)
+	serveReady = func(addr string) { ready <- addr }
+	t.Cleanup(func() { serveReady = nil })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	var errOut bytes.Buffer
+	go func() { done <- serve(ctx, []string{"--listen", "127.0.0.1:0", "--data", data}, &errOut) }()
+	defer func() { cancel(); <-done }()
+	base := "http://" + <-ready
+	token := joinAs(t, base, data, "laptop")
+	me, err := whoami(ctx, http.DefaultClient, base, token)
+	if err != nil || me.Machine != "laptop" {
+		t.Fatalf("whoami %+v %v", me, err)
 	}
-	if err := os.WriteFile(filepath.Join(data, secretName), []byte("has.a.dot\n"), 0o600); err != nil {
+	if code, out, _ := command("machines"); code != 0 || !strings.HasPrefix(out, "laptop\tjoined ") || strings.Contains(out, "delete") {
+		t.Fatalf("machines: %d %q", code, out)
+	}
+	// The install writes the join line. The code takes its place in it.
+	if err := os.WriteFile(filepath.Join(data, joinLineName), []byte("sh -s -- https://hub <code>\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	var errOut bytes.Buffer
-	if code := serve(context.Background(), []string{"--listen", "127.0.0.1:0", "--data", data}, &errOut); code != 1 || !strings.Contains(errOut.String(), "does not hold a secret") {
-		t.Fatalf("a bad secret file: code %d, stderr %q", code, errOut.String())
+	code, out, _ := command("invite", "--delete")
+	inviteCode, found := strings.CutPrefix(out, "sh -s -- https://hub ")
+	if code != 0 || !found || strings.Contains(out, "<") {
+		t.Fatalf("invite --delete: %d %q", code, out)
+	}
+	if _, err := joinHub(ctx, http.DefaultClient, base, "desk", strings.TrimSpace(inviteCode)); err != nil {
+		t.Fatal(err)
+	}
+	if _, out, _ := command("machines"); !strings.Contains(out, "desk\t") || !strings.Contains(out, "\tmay delete sessions\n") {
+		t.Fatalf("machines: %q", out)
+	}
+	if code, _, stderr := command("revoke", "laptop"); code != 0 {
+		t.Fatalf("revoke: %s", stderr)
+	}
+	if _, err := whoami(ctx, http.DefaultClient, base, token); !errors.Is(err, errBadToken) {
+		t.Fatalf("the revoked token: %v", err)
+	}
+	if code, _, stderr := command("revoke", "laptop"); code != 1 || !strings.Contains(stderr, "no machine") {
+		t.Fatalf("revoke again: %d %q", code, stderr)
+	}
+	if code, _, _ := command("revoke"); code != 2 {
+		t.Fatalf("revoke with no name: %d", code)
 	}
 }
 
@@ -146,7 +164,7 @@ func TestServeGivesItsVersionAndItsBinaries(t *testing.T) {
 		done := make(chan int, 1)
 		go func() { done <- serve(ctx, args, &errOut) }()
 		base := "http://" + <-ready
-		token := "mac-1." + secretOf(t, data)
+		token := joinAs(t, base, data, "mac-1")
 		get := func(path string) (int, string) {
 			req, _ := http.NewRequest(http.MethodGet, base+path, nil)
 			req.Header.Set("Authorization", "Bearer "+token)

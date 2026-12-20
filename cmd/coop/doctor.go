@@ -30,7 +30,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 
 	file := config.DefaultEnvFile()
 	if info, err := os.Stat(file); err != nil {
-		fail("no credential file " + file + ": run the join line of the hub, or coop login <url> <secret>")
+		fail("no credential file " + file + ": paste a join line (sudo coop invite on the hub's server prints one)")
 	} else if runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0 {
 		fail(file + " is readable by others: chmod 600 " + file)
 	} else {
@@ -43,7 +43,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		fail(w)
 	}
 	if cfg.URL == "" {
-		fail("no hub address: run the join line of the hub, or coop login <url> <secret>")
+		fail("no hub address: paste a join line (sudo coop invite on the hub's server prints one)")
 	} else {
 		ok("hub address " + cfg.URL)
 		if cfg.CertSHA256 != "" {
@@ -53,7 +53,7 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := probeToken(ctx, client, cfg.URL, "none"); err != nil && pin.IsCertError(err) {
-			fail("the hub's certificate is not trusted or has changed: run coop login " + cfg.URL + " <secret> again")
+			fail("the hub's certificate is not trusted or has changed: join again with a new join line (sudo coop invite on the hub's server)")
 		} else if err != nil && strings.Contains(err.Error(), "cannot reach") {
 			fail(err.Error())
 		} else {
@@ -61,11 +61,11 @@ func cmdDoctor(args []string, stdout, stderr io.Writer) int {
 			// The hub tells its version to a token that it accepts.
 			hubVersion, accepted := "", false
 			if cfg.Token == "" {
-				note("no secret (COOP_TOKEN): coop login " + cfg.URL + " <secret>")
+				note("no token (COOP_TOKEN): paste a join line (sudo coop invite on the hub's server prints one)")
 			} else if me, err := whoami(ctx, client, cfg.URL, cfg.Token); err != nil {
 				fail("COOP_TOKEN: " + err.Error())
 			} else {
-				ok("secret accepted: this machine is " + me.Machine + " to the hub")
+				ok("token accepted: this machine is " + me.Machine + " to the hub")
 				hubVersion, accepted = me.Version, true
 			}
 			// The hub and its devices must have one version: a part drops a message that only a

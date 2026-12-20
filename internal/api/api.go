@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -55,6 +57,7 @@ func New(h *hub.Hub, log func(format string, args ...any)) *Server {
 		log = func(string, ...any) {}
 	}
 	s := &Server{hub: h, log: log}
+	s.handle("POST", "/v1/join", s.join)
 	s.add("GET", "/v1/whoami", s.whoami)
 	s.add("GET", "/v1/sessions/{sid}/stream", s.stream)
 	s.add("POST", "/v1/sessions/{sid}/messages", s.send)
@@ -72,11 +75,16 @@ func New(h *hub.Hub, log func(format string, args ...any)) *Server {
 	return s
 }
 
-// add registers a route: a body limit, then the secret.
+// add registers a route: a body limit, then the token.
 func (s *Server) add(method, path string, h handler) { s.addMax(method, path, MaxBody, h) }
 
 // addMax is add with another body limit than MaxBody.
 func (s *Server) addMax(method, path string, limit int64, h handler) {
+	s.handle(method, path, s.guard(limit, h))
+}
+
+// handle registers a route that checks the request itself.
+func (s *Server) handle(method, path string, h http.HandlerFunc) {
 	var r *route
 	for _, x := range s.routes {
 		if x.path == path {
@@ -87,7 +95,7 @@ func (s *Server) addMax(method, path string, limit int64, h handler) {
 		r = &route{pattern: strings.Split(strings.TrimPrefix(path, "/"), "/"), path: path, handlers: map[string]http.HandlerFunc{}}
 		s.routes = append(s.routes, r)
 	}
-	r.handlers[method] = s.guard(limit, h)
+	r.handlers[method] = h
 	methods := make([]string, 0, len(r.handlers))
 	for m := range r.handlers {
 		methods = append(methods, m)
@@ -167,7 +175,50 @@ func match(pattern, segs []string) (sid string, ok bool) {
 
 // auth gives the machine of the request's token.
 func (s *Server) auth(r *http.Request) (hub.Owner, error) {
-	return s.hub.Auth(r.Header.Get("Authorization"))
+	return s.hub.Auth(r.Header.Get("Authorization"), clientAddr(r))
+}
+
+// clientAddr gives the address that the limit of refused logins counts. Behind the proxy of
+// this host it is X-Real-IP, which deploy/nginx-coop.conf sets. A connection from this host
+// with no X-Real-IP gives "", which has no limit: `tailscale serve` brings every machine of
+// the tailnet from one local address, and one bad token must not stop them all. One client
+// can have each address of an IPv6 /64, so the network counts.
+func clientAddr(r *http.Request) string {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip, err := netip.ParseAddr(host)
+	if err == nil && ip.IsLoopback() {
+		ip, err = netip.ParseAddr(r.Header.Get("X-Real-IP"))
+	}
+	if err != nil {
+		return ""
+	}
+	ip = ip.Unmap().WithZone("")
+	if ip.Is6() {
+		return netip.PrefixFrom(ip, 64).Masked().String()
+	}
+	return ip.String()
+}
+
+// join gives a new machine its token. The bearer token of the request is the code of an
+// invite, and the body names the machine.
+func (s *Server) join(w http.ResponseWriter, r *http.Request) {
+	b, ok := body(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Machine string `json:"machine"`
+	}
+	if err := json.Unmarshal(b, &req); err != nil || !wire.IsToken(req.Machine) {
+		writeError(w, 422, "invalid", "machine: not a valid machine name")
+		return
+	}
+	token, err := s.hub.Redeem(r.Header.Get("Authorization"), clientAddr(r), req.Machine)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]string{"token": token})
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string)
@@ -305,7 +356,7 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, owner hub.Owner,
 		writeHubError(w, err)
 		return
 	}
-	joined, err := s.hub.Join(owner.Name, sid, q, r.Header.Get("Last-Event-ID"))
+	joined, err := s.hub.Join(owner, sid, q, r.Header.Get("Last-Event-ID"))
 	if err != nil {
 		writeHubError(w, err)
 		return
@@ -427,7 +478,11 @@ func (s *Server) done(w http.ResponseWriter, err error) {
 	w.WriteHeader(204)
 }
 
-func (s *Server) adminDelete(w http.ResponseWriter, _ *http.Request, _ hub.Owner, sid string) {
+func (s *Server) adminDelete(w http.ResponseWriter, _ *http.Request, owner hub.Owner, sid string) {
+	if !owner.MayDelete {
+		writeError(w, 403, "forbidden", owner.Name+" may not delete sessions: only a machine that joined with coop invite --delete may")
+		return
+	}
 	s.done(w, s.hub.DeleteSession(sid))
 }
 
@@ -467,5 +522,5 @@ func (s *Server) adminStream(w http.ResponseWriter, r *http.Request, owner hub.O
 		n, _ := strconv.ParseInt(last, 10, 64)
 		from = n + 1
 	}
-	s.hub.AdminFeed(r.Context(), owner.Name, startStream(w), from)
+	s.hub.AdminFeed(r.Context(), owner, startStream(w), from)
 }

@@ -33,6 +33,10 @@ func newDistHub(t *testing.T, version string, binary string) *distHub {
 		h.binaries[binaryName()] = binary
 	}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/join" {
+			_, _ = w.Write([]byte(`{"token":"mac.2"}`))
+			return
+		}
 		if r.Header.Get("Authorization") != "Bearer mac.2" {
 			w.WriteHeader(401)
 			_, _ = w.Write([]byte(`{"error":"unauthorized","message":"bad token"}`))
@@ -219,7 +223,7 @@ func TestUpgradeKeepsTheOldBinaryWhenItCannotUpgrade(t *testing.T) {
 		for _, key := range []string{"XDG_CONFIG_HOME", "COOP_URL", "COOP_TOKEN", "COOP_OPERATOR_TOKEN", "COOP_ORCHESTRATOR_TOKEN"} {
 			t.Setenv(key, "")
 		}
-		if code, _, errOut := upgrade(t); code != 1 || !strings.Contains(errOut, "coop login") {
+		if code, _, errOut := upgrade(t); code != 1 || !strings.Contains(errOut, "coop invite") {
 			t.Errorf("code %d, stderr %q", code, errOut)
 		}
 	})

@@ -84,7 +84,7 @@ func cmdUpgrade(args []string, stdout, stderr io.Writer) int {
 	cfg := config.Load(environ(), config.DefaultEnvFile(), func(string) {}, cwd())
 	token := cfg.Token
 	if cfg.URL == "" || token == "" {
-		fmt.Fprintln(stderr, "no hub address or no token: run coop login <url> <token>")
+		fmt.Fprintln(stderr, "no hub address or no token: paste a join line (sudo coop invite on the hub's server prints one)")
 		return 1
 	}
 	fail := func(err error) int {

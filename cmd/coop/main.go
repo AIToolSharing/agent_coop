@@ -15,10 +15,10 @@ import (
 // version is set by the Makefile from git describe.
 var version = "dev"
 
-// usageText lists the commands of a machine. The command of the hub's host (serve) is in
-// the README.
+// usageText lists the commands of a machine. The commands of the hub's host (serve, invite,
+// machines, revoke) are in the README.
 const usageText = `usage:
-  coop login <url> <secret>       store the hub address and its secret (the join line)
+  coop login <url> <code>         join the hub with the code of an invite (the join line)
   coop claude [args]              start Claude Code with the coop channel, in the session
                                   of the git repository (else of the directory); the agent
                                   is the name of the directory, a second one there is -2,
@@ -95,6 +95,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "serve":
 		return cmdServe(args[1:], stderr)
+	case "invite":
+		return cmdInvite(args[1:], stdout, stderr)
+	case "machines":
+		return cmdMachines(args[1:], stdout, stderr)
+	case "revoke":
+		return cmdRevoke(args[1:], stdout, stderr)
 	case "version", "--version", "-v":
 		fmt.Fprintln(stdout, "coop", version)
 		return 0

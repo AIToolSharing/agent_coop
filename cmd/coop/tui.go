@@ -39,7 +39,7 @@ func cmdTUI(args []string, stderr io.Writer) int {
 		token = cfg.Token
 	}
 	if url == "" || token == "" {
-		fmt.Fprintln(stderr, "coop tui: no hub address or no secret: run the join line of the hub, or coop login <url> <secret>")
+		fmt.Fprintln(stderr, "coop tui: no hub address or no token: paste a join line (sudo coop invite on the hub's server prints one)")
 		return 1
 	}
 	client := &admin.Client{Base: url, Token: token, HTTP: hubHTTP(cfg, stderr)}
@@ -49,7 +49,7 @@ func cmdTUI(args []string, stderr io.Writer) int {
 	var refused *admin.APIError
 	switch {
 	case errors.As(err, &refused):
-		fmt.Fprintln(stderr, "coop tui: the hub refused the secret: run the join line of the hub again")
+		fmt.Fprintln(stderr, "coop tui: the hub refused this machine: "+refused.Message+". A new join line comes from sudo coop invite on the hub's server")
 		return 1
 	case err != nil:
 		fmt.Fprintln(stderr, "coop: cannot reach "+url)

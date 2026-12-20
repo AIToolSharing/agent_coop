@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -40,7 +41,7 @@ func TestUsageAndVersion(t *testing.T) {
 }
 
 // hub stands in for a hub with the secrets of two tokens: it accepts `<machine>.<secret>` for
-// each machine name.
+// each machine name. Each secret is also a code that joins any machine except "taken".
 func hub(t *testing.T, watch, machine string) *httptest.Server {
 	t.Helper()
 	secrets := map[string]bool{}
@@ -52,6 +53,17 @@ func hub(t *testing.T, watch, machine string) *httptest.Server {
 		auth := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 		name, secret, _ := strings.Cut(auth, ".")
 		switch {
+		case r.URL.Path == "/v1/join":
+			var req struct{ Machine string }
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			switch {
+			case !secrets[auth]:
+				w.WriteHeader(401)
+			case req.Machine == "taken":
+				w.WriteHeader(409)
+			default:
+				_, _ = w.Write([]byte(`{"token":"` + req.Machine + "." + auth + `"}`))
+			}
 		case r.URL.Path != "/v1/whoami":
 			w.WriteHeader(404)
 		case wire.IsToken(name) && secrets[secret]:
@@ -87,8 +99,8 @@ func TestProbeTokenChecksTheToken(t *testing.T) {
 	}
 }
 
-// A machine has one token, COOP_TOKEN: the secret of the hub behind the name of the machine,
-// which is the hostname. A whole token names the machine itself. login removes the second
+// A machine has one token, COOP_TOKEN: login gets it from the hub for the code of an invite.
+// The machine is the hostname, and `<machine>.<code>` names the machine itself. login removes the second
 // token of coop v0.13.0 and before, and its line.
 func TestLoginStoresTheOneTokenOfTheMachine(t *testing.T) {
 	home := t.TempDir()
@@ -113,7 +125,7 @@ func TestLoginStoresTheOneTokenOfTheMachine(t *testing.T) {
 	if !strings.Contains(out.String(), "this machine is me to the hub "+srv.URL) || strings.Contains(out.String(), "operator") {
 		t.Fatalf("stdout %q", out.String())
 	}
-	// The secret alone: the machine is the hostname.
+	// The code alone: the machine is the hostname.
 	hostname, _ := os.Hostname()
 	host, _, _ := strings.Cut(hostname, ".")
 	out.Reset()
@@ -127,8 +139,17 @@ func TestLoginStoresTheOneTokenOfTheMachine(t *testing.T) {
 		t.Fatalf("stdout %q", out.String())
 	}
 	errOut.Reset()
-	if code := run([]string{"login", srv.URL, "bad"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "refused the secret") {
-		t.Fatalf("bad secret: code %d, stderr %q", code, errOut.String())
+	if code := run([]string{"login", srv.URL, "bad"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "refused the code") {
+		t.Fatalf("bad code: code %d, stderr %q", code, errOut.String())
+	}
+	// A refused login keeps the credential file.
+	errOut.Reset()
+	before, _ := os.ReadFile(file)
+	if code := run([]string{"login", srv.URL, "taken.1"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "sudo coop revoke taken") {
+		t.Fatalf("taken name: code %d, stderr %q", code, errOut.String())
+	}
+	if after, _ := os.ReadFile(file); !bytes.Equal(before, after) {
+		t.Fatalf("env file after a refused login %q", after)
 	}
 	if code := run([]string{"login", srv.URL, "Bad Name.1"}, &out, &errOut); code != 2 {
 		t.Fatalf("bad machine name: code %d", code)
@@ -138,19 +159,19 @@ func TestLoginStoresTheOneTokenOfTheMachine(t *testing.T) {
 	}
 }
 
-func TestMachineToken(t *testing.T) {
-	for _, c := range []struct{ secret, host, want string }{
-		{"s3", "mattbook.local", "mattbook.s3"},
-		{"s3", "My PC", "my-pc.s3"},
-		{"s3", "", "machine.s3"},
-		{"laptop.s3", "other", "laptop.s3"},
-		{"laptop.s3.x", "other", "laptop.s3.x"},
-		{"Bad.s3", "other", ""},
-		{"", "host", ""},
+func TestSplitCode(t *testing.T) {
+	for _, c := range []struct{ arg, host, machine, code string }{
+		{"C0DE", "mattbook.local", "mattbook", "C0DE"},
+		{"C0DE", "My PC", "my-pc", "C0DE"},
+		{"C0DE", "", "machine", "C0DE"},
+		{"laptop.C0DE", "other", "laptop", "C0DE"},
+		{"Bad.C0DE", "other", "", ""},
+		{"laptop.", "other", "", ""},
+		{"", "host", "", ""},
 	} {
-		got, err := machineToken(c.secret, c.host)
-		if (err == nil) != (c.want != "") || got != c.want {
-			t.Errorf("machineToken(%q, %q) = %q, %v; want %q", c.secret, c.host, got, err, c.want)
+		machine, code, err := splitCode(c.arg, c.host)
+		if (err == nil) != (c.machine != "") || machine != c.machine || code != c.code {
+			t.Errorf("splitCode(%q, %q) = %q, %q, %v; want %q, %q", c.arg, c.host, machine, code, err, c.machine, c.code)
 		}
 	}
 }
@@ -492,7 +513,7 @@ func TestDoctorReportsEachStep(t *testing.T) {
 	if code := run([]string{"doctor"}, &out, &errOut); code != 0 {
 		t.Fatalf("code %d:\n%s", code, out.String())
 	}
-	for _, want := range []string{"ok    credential file", "ok    hub address " + srv.URL, "ok    the hub answers", "ok    secret accepted: this machine is mac to the hub", "ok    coop claude here joins the session build-42 (the name of the git repository)", "ok    agent name " + filepath.Base(dir), "ok    Claude Code has the server coop: /opt/coop/coop mcp; it has tools only in a session that coop claude starts"} {
+	for _, want := range []string{"ok    credential file", "ok    hub address " + srv.URL, "ok    the hub answers", "ok    token accepted: this machine is mac to the hub", "ok    coop claude here joins the session build-42 (the name of the git repository)", "ok    agent name " + filepath.Base(dir), "ok    Claude Code has the server coop: /opt/coop/coop mcp; it has tools only in a session that coop claude starts"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
 		}
@@ -532,13 +553,13 @@ func TestLoginPinsASelfSignedHubAndDoctorUsesThePin(t *testing.T) {
 	f.install(t, "/opt/coop/coop")
 	out.Reset()
 	run([]string{"doctor"}, &out, &errOut)
-	for _, want := range []string{"ok    tls: the hub's certificate is pinned, " + pin.Format(fp), "ok    the hub answers", "ok    secret accepted: this machine is me to the hub"} {
+	for _, want := range []string{"ok    tls: the hub's certificate is pinned, " + pin.Format(fp), "ok    the hub answers", "ok    token accepted: this machine is me to the hub"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in\n%s", want, out.String())
 		}
 	}
-	// With COOP_CERT_SHA256, login checks the certificate before the token goes: a wrong
-	// fingerprint stops it, and the hub never sees the token.
+	// With COOP_CERT_SHA256, login checks the certificate before the code goes: a wrong
+	// fingerprint stops it, and the hub never sees the code.
 	var seen []string
 	checked := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = append(seen, r.Header.Get("Authorization"))
@@ -549,7 +570,7 @@ func TestLoginPinsASelfSignedHubAndDoctorUsesThePin(t *testing.T) {
 	right := hex.EncodeToString(sum[:])
 	t.Setenv("COOP_CERT_SHA256", pin.Format(strings.Repeat("ab", 32)))
 	errOut.Reset()
-	if code := run([]string{"login", checked.URL, "me.1"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "sent no token") || slices.Contains(seen, "Bearer me.1") {
+	if code := run([]string{"login", checked.URL, "me.1"}, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "sent no code") || slices.Contains(seen, "Bearer 1") {
 		t.Fatalf("wrong fingerprint: code %d stderr %q, the hub saw %q", code, errOut.String(), seen)
 	}
 	t.Setenv("COOP_CERT_SHA256", "sha256 Fingerprint="+strings.TrimPrefix(pin.Format(right), "SHA256:"))
