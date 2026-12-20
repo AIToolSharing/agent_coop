@@ -65,8 +65,9 @@ The script picks the first that applies:
   Only the machines on that network reach it. Do not forward the port to the internet.
 - **Domain.** `COOP_DOMAIN=<domain>` is set (`sudo COOP_DOMAIN=coop.example.com bash`): it
   runs `/usr/local/lib/coop/tls-domain.sh`, which gets a certificate from Let's Encrypt with
-  certbot and installs the nginx site on port 443. You accept the terms of Let's Encrypt with
-  it, and the domain becomes public in the certificate logs. The timer of certbot renews the
+  certbot and installs the nginx site on port 443. The first time, certbot asks you in the
+  terminal to accept the terms of Let's Encrypt. If you do not, the script stops. The domain
+  becomes public in the certificate logs. The timer of certbot renews the
   certificate. The hub address is `https://<domain>`, and the machines need no pin. The
   script keeps the domain in `/etc/coop/domain`, and an upgrade uses it again: remove the
   file to select another way in.
