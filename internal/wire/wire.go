@@ -135,6 +135,8 @@ type PresenceRecord struct {
 	Note     string   `json:"note,omitempty"`
 	JoinedAt string   `json:"joined_at"`
 	Waiting  *Waiting `json:"waiting,omitempty"`
+	// Role is RoleLead for an agent that joined as a lead. A worker has none.
+	Role string `json:"role,omitempty"`
 }
 
 // --- Stream events ---------------------------------------------------------------------------

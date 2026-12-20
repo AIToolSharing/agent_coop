@@ -8,8 +8,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
+
+	"github.com/AIToolSharing/agent_coop/internal/wire"
 )
 
 // teamView is the body of an activity read.
@@ -310,4 +313,28 @@ func TestLead(t *testing.T) {
 			t.Fatalf("the history of the lead has %d messages, want 3", len(msgs))
 		}
 	})
+}
+
+// The presence record names the role of a lead, so that a viewer marks each lead of a session,
+// also a lead that did not write the board. The record of a worker has no role.
+func TestThePresenceRecordNamesALead(t *testing.T) {
+	h := startHub(t, limits{}, options{})
+	a := api{h.base, h.token("mac-1")}
+	for _, s := range []*stream{a.stream("s", "boss", asLead()), a.stream("s", "second", asLead()), a.stream("s", "bob")} {
+		t.Cleanup(s.cancel)
+	}
+	want := map[string]string{"s.mac-1.boss": wire.RoleLead, "s.mac-1.second": wire.RoleLead, "s.mac-1.bob": ""}
+	for key, role := range want {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			rec, ok := h.presence(key)
+			if ok && rec.Role == role {
+				break
+			}
+			if ok || time.Now().After(deadline) {
+				t.Fatalf("%s: in the session %v, role %q, want %q", key, ok, rec.Role, role)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 }

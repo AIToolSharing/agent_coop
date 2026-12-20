@@ -138,6 +138,35 @@ func TestADeletedSessionStartsThePageOver(t *testing.T) {
 	}
 }
 
+// A session can have several leads. The frame marks each agent that joined as a lead, and no
+// agent that left.
+func TestTheFrameMarksEachLead(t *testing.T) {
+	rec := func(a wire.Address, role string) model.Update {
+		return model.Update{Presence: &wire.PresenceUpdate{
+			Key:    wire.BuildPresenceKey(wire.PresenceKey{SID: modeltest.SID, Agent: a}),
+			Record: &wire.PresenceRecord{Host: a.Machine, Cwd: "/src", State: "idle", JoinedAt: modeltest.At(0), Role: role},
+		}}
+	}
+	s := server(modeltest.Fixture()...)
+	s.Apply(rec(modeltest.Alice, wire.RoleLead), rec(modeltest.Carol, wire.RoleLead))
+	leads := func() string {
+		var out []string
+		for _, a := range s.Frame(&web.Cursor{SID: modeltest.SID}).Agents {
+			if a.Lead {
+				out = append(out, a.Address)
+			}
+		}
+		return strings.Join(out, " ")
+	}
+	if got := leads(); got != "alice@mac-1 carol@mac-3" {
+		t.Fatalf("leads %q", got)
+	}
+	s.Apply(model.Update{Presence: &wire.PresenceUpdate{Key: wire.BuildPresenceKey(wire.PresenceKey{SID: modeltest.SID, Agent: modeltest.Carol})}})
+	if got := leads(); got != "alice@mac-1" {
+		t.Fatalf("after carol left: leads %q", got)
+	}
+}
+
 func seqs(items []web.Item) string {
 	b, _ := json.Marshal(items)
 	return string(b)

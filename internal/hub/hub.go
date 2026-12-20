@@ -699,6 +699,9 @@ func (c *Conn) presence() wire.PresenceRecord {
 		w := *c.waiting
 		r.Waiting = &w
 	}
+	if c.lead {
+		r.Role = wire.RoleLead
+	}
 	return r
 }
 

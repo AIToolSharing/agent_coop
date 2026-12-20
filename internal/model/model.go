@@ -63,12 +63,15 @@ type Left struct{ Reason, At string }
 // Agent is one agent of a session, as the views show it. The exported fields are the effective
 // values: the live presence record when the agent is online, else what its events say.
 type Agent struct {
-	Address    string
-	SID        string
-	Host       string
-	Cwd        string
-	Client     string
-	Online     bool
+	Address string
+	SID     string
+	Host    string
+	Cwd     string
+	Client  string
+	Online  bool
+	// Lead is true for an agent that is in the session as a lead. A session can have more
+	// than one. The hub knows the role only of an agent that is in the session.
+	Lead       bool
 	State      string // working blocked done idle left unknown
 	StateSince string
 	Note       string
@@ -555,11 +558,11 @@ func (a *Agent) derive() {
 // refresh sets the effective fields: the live presence record wins while the agent is online.
 func (a *Agent) refresh() {
 	if a.live == nil {
-		a.Online = false
+		a.Online, a.Lead = false, false
 		a.State, a.Note, a.StateSince, a.Waiting = a.dState, a.dNote, a.dSince, a.dWaiting
 		return
 	}
-	a.Online = true
+	a.Online, a.Lead = true, a.live.Role == wire.RoleLead
 	a.State, a.Note, a.StateSince = a.live.State, a.live.Note, a.dSince
 	a.Waiting = nil
 	if w := a.live.Waiting; w != nil {

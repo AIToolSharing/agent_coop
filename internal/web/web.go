@@ -100,12 +100,14 @@ type Left struct {
 
 // Agent is one agent of the shown session, in the order of first appearance.
 type Agent struct {
-	Address    string   `json:"address"`
-	SID        string   `json:"sid"`
-	Host       string   `json:"host"`
-	Cwd        string   `json:"cwd"`
-	Client     string   `json:"client"`
-	Online     bool     `json:"online"`
+	Address string `json:"address"`
+	SID     string `json:"sid"`
+	Host    string `json:"host"`
+	Cwd     string `json:"cwd"`
+	Client  string `json:"client"`
+	Online  bool   `json:"online"`
+	// Lead is true for an agent that is in the session as a lead.
+	Lead       bool     `json:"lead"`
 	State      string   `json:"state"`
 	StateSince string   `json:"state_since"`
 	Note       string   `json:"note"`
@@ -189,7 +191,7 @@ func (s *Server) frame(c *Cursor) (Frame, <-chan struct{}) {
 	}
 	for _, a := range v.AgentList() {
 		out := Agent{
-			Address: a.Address, SID: a.SID, Host: a.Host, Cwd: a.Cwd, Client: a.Client, Online: a.Online,
+			Address: a.Address, SID: a.SID, Host: a.Host, Cwd: a.Cwd, Client: a.Client, Online: a.Online, Lead: a.Lead,
 			State: a.State, StateSince: a.StateSince, Note: a.Note, Sent: a.Sent, JoinedAt: a.JoinedAt,
 		}
 		if w := a.Waiting; w != nil {

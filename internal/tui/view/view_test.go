@@ -318,6 +318,12 @@ func TestBoardViewShowsTheBoardAndTheSidebarMarksTheLead(t *testing.T) {
 	if !strings.Contains(side, "★ alice@mac-1") || strings.Contains(side, "★ bob") || !strings.Contains(side, "● bob@vps-2") {
 		t.Errorf("the sidebar does not mark the lead, and only the lead:\n%s", side)
 	}
+	// A second lead, which did not write the board, has the star too.
+	s.Apply(model.Update{Presence: &wire.PresenceUpdate{Key: "build-42.vps-2.bob", Record: &wire.PresenceRecord{Host: "vps-2", Cwd: "/srv", State: "idle", JoinedAt: modeltest.At(0), Role: wire.RoleLead}}})
+	sb = view.RenderSidebar(view.Summaries(s, modeltest.Now), view.Listed(v), view.Selection{SID: "build-42", Cursor: -1, Lead: v.Board.Lead}, 40, modeltest.Now)
+	if side := strings.Join(texts(sb.Rendered), "\n"); !strings.Contains(side, "★ alice@mac-1") || !strings.Contains(side, "★ bob@vps-2") || strings.Contains(side, "★ carol") {
+		t.Errorf("the sidebar does not mark each lead:\n%s", side)
+	}
 }
 
 func TestThreadsShowWholeMessagesByDepth(t *testing.T) {

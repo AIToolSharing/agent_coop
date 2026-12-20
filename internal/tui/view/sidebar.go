@@ -83,8 +83,9 @@ type Sidebar struct {
 type Selection struct {
 	SID    string
 	Cursor int // -1 when the sidebar has no focus
-	// Lead is the lead of the shown session: the agent that wrote its board. The agent list
-	// marks it with a star. Empty means no board.
+	// Lead is the agent that wrote the board of the shown session. The agent list marks it
+	// with a star, as it marks each agent that is in the session as a lead. Empty means no
+	// board.
 	Lead string
 }
 
@@ -154,7 +155,7 @@ func RenderSidebar(sums []Summary, agents []*model.Agent, sel Selection, width i
 		if a.Online {
 			icon, color = "● ", "green"
 		}
-		if a.Address == sel.Lead {
+		if a.Lead || a.Address == sel.Lead {
 			icon = "★ "
 		}
 		l := Line{Color(icon, color), Styled(strings.TrimRight(Cut(a.Address, nameW), " "), Style{Bold: true, Inverse: here}), S(" "), state}

@@ -432,8 +432,10 @@ function drawSide() {
     const b = el('button', 'row');
     b.type = 'button';
     if (ui.open && ui.open.kind === 'agent' && ui.open.id === a.address) b.classList.add('current');
-    b.append(el('span', 'dot on', a.address === lead ? '★' : '●'), nameEl(a.address, 'label'), el('span', 'state ' + a.state, a.state));
-    if (a.address === lead) b.title = 'the lead of the session';
+    // A session can have more than one lead. The writer of the board is a lead too.
+    const isLead = a.lead || a.address === lead;
+    b.append(el('span', 'dot on', isLead ? '★' : '●'), nameEl(a.address, 'label'), el('span', 'state ' + a.state, a.state));
+    if (isLead) b.title = a.address === lead ? 'a lead of the session: it wrote the board' : 'a lead of the session';
     if (a.waiting) b.append(ageEl(a.waiting.since, '⏳'));
     b.onclick = () => openAgent(a.address);
     box.append(b);
