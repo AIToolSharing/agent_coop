@@ -21,9 +21,12 @@ if [ ! -f "$tls/cert.pem" ]; then
   chmod 600 "$tls/key.pem"
   echo "made $tls/cert.pem (valid 10 years)" >&2
 fi
-sed "s/__PORT__/$port/g" "$here/nginx-coop.conf" > /etc/nginx/sites-available/coop
+sed -e "s/__PORT__/$port/g" -e "s/__NAME__/_/" \
+  -e "s|__CERT__|$tls/cert.pem|" -e "s|__KEY__|$tls/key.pem|" "$here/nginx-coop.conf" > /etc/nginx/sites-available/coop
 ln -sf /etc/nginx/sites-available/coop /etc/nginx/sites-enabled/coop
 nginx -t >&2
-systemctl reload nginx
+# A reload fails when nginx does not run, for example because port 80 was in use.
+systemctl enable nginx >&2
+systemctl reload-or-restart nginx
 echo "TLS in front of the hub: https://$ip:$port" >&2
 openssl x509 -in "$tls/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2

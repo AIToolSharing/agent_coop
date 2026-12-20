@@ -64,7 +64,7 @@ endif
 hub: release
 	@test -n "$(HOST)" || { echo "usage: make hub HOST=<ssh host>"; exit 2; }
 	ssh $(HOST) 'install -d -m 700 .cache/coop-hub && rm -f .cache/coop-hub/*'
-	scp -C dist/coop-*-* deploy/install.sh deploy/coop.service deploy/tls-selfsigned.sh deploy/nginx-coop.conf $(HOST):.cache/coop-hub/
+	scp -C dist/coop-*-* deploy/install.sh deploy/coop.service deploy/tls-domain.sh deploy/tls-selfsigned.sh deploy/nginx-coop.conf $(HOST):.cache/coop-hub/
 	ssh $(HOST) .cache/coop-hub/install.sh
 
 # publish puts the release of the tag at HEAD on GitHub: the release binaries, the unit, the
@@ -73,7 +73,7 @@ hub: release
 publish: release
 	@git describe --tags --exact-match --dirty 2>/dev/null | grep -qv dirty || { echo "HEAD must be a tag with no changes"; exit 2; }
 	cp internal/api/install.sh dist/device.sh
-	gh release create $(VERSION) --verify-tag --notes-from-tag dist/coop-*-* dist/device.sh deploy/install.sh deploy/coop.service deploy/tls-selfsigned.sh deploy/nginx-coop.conf
+	gh release create $(VERSION) --verify-tag --notes-from-tag dist/coop-*-* dist/device.sh deploy/install.sh deploy/coop.service deploy/tls-domain.sh deploy/tls-selfsigned.sh deploy/nginx-coop.conf
 
 # The scripts of the hub's host, and the script that a device runs to install coop.
 SCRIPTS := deploy/*.sh internal/api/install.sh

@@ -4,8 +4,9 @@ The hub is one binary, `coop serve`, with one SQLite file. This guide sets up on
 server with:
 
 - `coop serve` on `127.0.0.1:8090` (the API, as a systemd service, user `coop`),
-- a way in for the machines: the tailnet, or a TLS front on port 8443 (nginx with a
-  self-signed certificate that the machines pin).
+- a way in for the machines: a TLS front on your domain (nginx with a certificate from Let's
+  Encrypt), the tailnet, or a TLS front on port 8443 (nginx with a self-signed certificate
+  that the machines pin).
 
 The install line does all of it and prints the join line. The sections below say what it
 does, for when something is different on your server.
@@ -13,9 +14,10 @@ does, for when something is different on your server.
 ## 1. Prerequisites
 
 - A Linux host with systemd. No runtime: the binary is static.
-- One of: tailscale, logged in to your tailnet; or nginx and openssl, with port 8443 open;
-  or a LAN that holds every machine. With tailscale or nginx, keep 8090 closed: the hub
-  listens on localhost only.
+- One of: a domain whose DNS record points at the host, with ports 80 and 443 open and free
+  for nginx; tailscale, logged in to your tailnet; port 8443 open; or a LAN that holds every
+  machine. On Debian and Ubuntu the script installs nginx and certbot when it needs them.
+  Keep 8090 closed, except on a LAN: the hub listens on localhost only.
 
 Any other reverse proxy works in place of nginx: proxy to `127.0.0.1:8090` with buffering off
 and long read timeouts (the live feeds are server-sent events). With a certificate from a
@@ -46,8 +48,9 @@ also the upgrade.
 | `/var/lib/coop/secret` | the secret of the hub, made at the first start (readable by `coop` only) |
 | `/etc/coop/join` | the join line (readable by root only) |
 | `/etc/systemd/system/coop.service` | the service: `coop serve --listen 127.0.0.1:8090 --data /var/lib/coop` |
-| `/etc/coop/tls/` | the TLS certificate and key, with the TLS front |
-| `/usr/local/lib/coop/` | `tls-selfsigned.sh` and the nginx site |
+| `/etc/coop/domain` | the domain, with `COOP_DOMAIN` |
+| `/etc/coop/tls/` | the self-signed certificate and key, with the self-signed TLS front |
+| `/usr/local/lib/coop/` | `tls-domain.sh`, `tls-selfsigned.sh` and the nginx site |
 
 Check: `systemctl status coop` shows active; `journalctl -u coop` shows
 `listening on 127.0.0.1:8090`.
@@ -61,18 +64,28 @@ The script picks the first that applies:
 - **LAN.** `COOP_HOST=<address>` is set (`sudo COOP_HOST=192.168.1.31 bash`): the hub
   listens on `<address>:8090` with plain http. The hub address is `http://<address>:8090`.
   Only the machines on that network reach it. Do not forward the port to the internet.
+- **Domain.** `COOP_DOMAIN=<domain>` is set (`sudo COOP_DOMAIN=coop.example.com bash`): it
+  runs `/usr/local/lib/coop/tls-domain.sh`, which gets a certificate from Let's Encrypt with
+  certbot and installs the nginx site on port 443. You accept the terms of Let's Encrypt with
+  it, and the domain becomes public in the certificate logs. The timer of certbot renews the
+  certificate. The hub address is `https://<domain>`, and the machines need no pin. The
+  script keeps the domain in `/etc/coop/domain`, and an upgrade uses it again: remove the
+  file to select another way in.
 - **Tailnet.** `tailscale status` works: it runs `tailscale serve --bg --tcp 8090
   tcp://127.0.0.1:8090`. The hub address is `http://<MagicDNS name>:8090`.
-- **TLS.** nginx is installed: it runs `/usr/local/lib/coop/tls-selfsigned.sh`, which makes
+- **Self-signed TLS.** nginx is installed, or `apt-get` can install it: it runs `/usr/local/lib/coop/tls-selfsigned.sh`, which makes
   `/etc/coop/tls/{cert,key}.pem` (self-signed, ten years), installs the nginx site from
   `nginx-coop.conf`, and prints the SHA-256 fingerprint of the certificate. The hub address
   is `https://<ip>:8443`. The join line then takes the device script from GitHub (curl does
   not trust the certificate) and carries the fingerprint: `coop login` sends the secret only
   to the certificate with that fingerprint, and pins it. `coop upgrade` works through the pin.
-- **Neither.** It says so. Install tailscale or nginx, or set `COOP_HOST`, and run the
+- **None.** It says so. Install tailscale or nginx, or set `COOP_HOST`, and run the
   install line again.
 
-Check the TLS front from another machine (`-k` only because the certificate is self-signed):
+When ufw is active and blocks the port of the TLS front, the script prints the command that
+opens it. It does not open a port itself.
+
+Check the self-signed TLS front from another machine (`-k` only because the certificate is self-signed):
 
 ```bash
 curl -sk -o /dev/null -w '%{http_code}\n' https://<host>:8443/v1/whoami   # 401

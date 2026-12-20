@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Install the coop hub on one Linux host with systemd: the binary, the `coop` user, the data
 # directory, one unit, and the release binaries that the hub gives to its devices. Then it
-# makes the hub reachable (tailscale serve on a tailnet, else TLS on nginx) and prints the
-# join line: the one line that each machine runs. Run it again for an upgrade.
+# makes the hub reachable (TLS on a domain, else tailscale serve on a tailnet, else
+# self-signed TLS on nginx) and prints the join line: the one line that each machine runs.
+# Run it again for an upgrade.
 #
 #   curl -fsSL https://github.com/AIToolSharing/agent_coop/releases/latest/download/install.sh | sudo bash
 #   deploy/install.sh [<coop binary>]
@@ -16,7 +17,11 @@
 # GitHub: the latest one, or the version in COOP_VERSION (for example v0.15.0).
 # COOP_RELEASE_URL names another place that has the same files.
 #
-# On a LAN with neither tailscale nor nginx, COOP_HOST=<LAN address of this host> makes the
+# On a server with a domain, COOP_DOMAIN=<domain> gets a certificate from Let's Encrypt and
+# serves the hub on https://<domain>: `curl ... | sudo COOP_DOMAIN=coop.example.com bash`. The
+# script keeps the domain in /etc/coop/domain, so a later run needs no COOP_DOMAIN.
+#
+# On a LAN without tailscale, COOP_HOST=<LAN address of this host> makes the
 # hub listen on that address with plain http: `curl ... | sudo COOP_HOST=192.168.1.31 bash`.
 #
 # `make hub HOST=<ssh host>` copies the files of a build to a host and runs this script there.
@@ -57,7 +62,7 @@ if [ $# -eq 0 ] && [ ! -f "$bin" ]; then
   here=$(mktemp -d)
   trap 'rm -rf "$here"' EXIT
   echo "download the release from $release"
-  for f in coop-linux-amd64 coop-linux-arm64 coop-darwin-arm64 coop-windows-amd64.exe coop.service tls-selfsigned.sh nginx-coop.conf; do
+  for f in coop-linux-amd64 coop-linux-arm64 coop-darwin-arm64 coop-windows-amd64.exe coop.service tls-domain.sh tls-selfsigned.sh nginx-coop.conf; do
     curl -fsSL -o "$here/$f" "$release/$f"
   done
   bin=$here/coop-linux-$arch
@@ -76,6 +81,28 @@ done
 
 step() { printf '\n== %s\n' "$*"; }
 
+# need_packages installs the Debian packages that are not on this host.
+need_packages() {
+  local p missing=()
+  for p in "$@"; do
+    dpkg -s "$p" >/dev/null 2>&1 || missing+=("$p")
+  done
+  [ ${#missing[@]} -gt 0 ] || return 0
+  echo "install ${missing[*]}"
+  apt-get update -q
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -q "${missing[@]}"
+}
+
+# warn_firewall says so when ufw blocks the port. The script does not open a port itself.
+warn_firewall() {
+  local status
+  command -v ufw >/dev/null || return 0
+  status=$(ufw status)
+  if grep -q '^Status: active' <<<"$status" && ! grep -qE "^$1(/tcp)? +ALLOW" <<<"$status"; then
+    echo "WARNING: ufw blocks port $1, so no machine reaches the hub. Run: sudo ufw allow $1/tcp"
+  fi
+}
+
 step "user"
 getent group coop >/dev/null || groupadd --system coop
 id coop >/dev/null 2>&1 || useradd --system --gid coop --home /var/lib/coop --shell /usr/sbin/nologin coop
@@ -85,7 +112,7 @@ install -m 755 "$bin" /usr/local/bin/coop
 /usr/local/bin/coop version
 # The TLS files stay in $tlsdir: the files next to this script can go when it ends.
 install -d -m 755 "$tlsdir"
-install -m 755 "$here/tls-selfsigned.sh" "$tlsdir/"
+install -m 755 "$here/tls-domain.sh" "$here/tls-selfsigned.sh" "$tlsdir/"
 install -m 644 "$here/nginx-coop.conf" "$tlsdir/"
 
 step "data in $data"
@@ -135,13 +162,30 @@ fi
 echo "the secret is in $data/secret"
 
 step "reach"
-# A tailnet needs no TLS: tailscale serve puts the hub on it. Else nginx with a self-signed
-# certificate, which the clients pin by its fingerprint. Any other reverse proxy works too:
+# A domain gets a certificate that every client trusts. A tailnet needs no TLS: tailscale
+# serve puts the hub on it. Else nginx with a self-signed certificate, which the clients pin
+# by its fingerprint. Any other reverse proxy works too:
 # proxy to 127.0.0.1:8090 with buffering off.
+domain=${COOP_DOMAIN:-}
+if [ -z "$domain" ] && [ -s /etc/coop/domain ]; then
+  domain=$(cat /etc/coop/domain)
+fi
 if [ -n "${COOP_HOST:-}" ]; then
   url=http://$listen
   join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
   echo "the hub is on the LAN: $url"
+elif [ -n "$domain" ]; then
+  if command -v apt-get >/dev/null; then
+    need_packages nginx certbot python3-certbot-nginx
+  fi
+  "$tlsdir/tls-domain.sh" "$domain"
+  install -d -m 755 /etc/coop
+  printf '%s\n' "$domain" > /etc/coop/domain
+  url=https://$domain
+  join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
+  echo "the hub is behind TLS: $url"
+  warn_firewall 80
+  warn_firewall 443
 elif command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; then
   tailscale serve --bg --tcp 8090 tcp://127.0.0.1:8090 >/dev/null
   host=$(tailscale status --json | sed -n 's/^ *"DNSName": *"\([^"]*\)\.",*$/\1/p' | head -1)
@@ -149,7 +193,12 @@ elif command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; then
   url=http://$host:8090
   join="curl -fsSL $url/install.sh | sh -s -- $url $secret"
   echo "the hub is on the tailnet: $url"
-elif command -v nginx >/dev/null; then
+elif command -v nginx >/dev/null || command -v apt-get >/dev/null; then
+  if ! command -v nginx >/dev/null; then
+    need_packages nginx
+    # The hub needs only its own site: the default site would take port 80 for nothing.
+    rm -f /etc/nginx/sites-enabled/default
+  fi
   fp=$("$tlsdir/tls-selfsigned.sh")
   ip=$(hostname -I | awk '{print $1}')
   url=https://$ip:8443
@@ -157,11 +206,14 @@ elif command -v nginx >/dev/null; then
   # login sends the secret only to the certificate with this fingerprint.
   join="curl -fsSL $release_dl/device.sh | COOP_CERT_SHA256=$fp sh -s -- $url $secret"
   echo "the hub is behind TLS: $url, certificate fingerprint $fp"
+  warn_firewall 8443
 else
   join="curl -fsSL <hub>/install.sh | sh -s -- <hub> $secret"
   cat <<TEXT
 Neither tailscale nor nginx is on this host, so the hub is on 127.0.0.1:8090 only. Do one:
   a tailnet: install tailscale, log in, and run this install line again
+  a domain:  install nginx, certbot and its nginx plugin, and run this install line again
+             with COOP_DOMAIN=<the domain of this host>
   TLS:       install nginx, and run this install line again
   a LAN:     run this install line again with COOP_HOST=<the LAN address of this host>
 Then put the hub address into the join line in place of <hub>.

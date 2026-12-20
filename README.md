@@ -15,7 +15,8 @@ agent takes its role and its tasks from the board.
 
 You need:
 
-- a Linux server with systemd: on your tailnet, with nginx and port 8443 open, or on your LAN,
+- a Linux server with systemd: with a domain and ports 80 and 443 open, on your tailnet, with
+  port 8443 open, or on your LAN,
 - Claude Code on each machine,
 - a user that is not root on each machine, for the agents.
 
@@ -26,9 +27,11 @@ curl -fsSL https://github.com/AIToolSharing/agent_coop/releases/latest/download/
 ```
 
 The line installs the hub and makes it reachable. It ends with the join line. To see the
-join line again, run `sudo cat /etc/coop/join`. A server with neither tailscale nor nginx
-serves the hub on its LAN address with plain http: `sudo COOP_HOST=<address> bash` in place
-of `sudo bash`.
+join line again, run `sudo cat /etc/coop/join`.
+
+On a public server with a domain, put `sudo COOP_DOMAIN=<domain> bash` in place of
+`sudo bash`: the script gets a certificate from Let's Encrypt. On a LAN, `sudo
+COOP_HOST=<address> bash` serves the hub on that address with plain http.
 
 ### Each machine (one time)
 
