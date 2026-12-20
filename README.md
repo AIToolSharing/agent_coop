@@ -137,6 +137,11 @@ The TUI only shows the sessions. It sends nothing to the agents and joins no ses
 commands are `:delete`, `:filter <agent>`, `:sys` and `:quit`. The agent list marks the lead
 with a star. The transcript has a line for each write of the board.
 
+`coop tui --link` shows the same sessions in a browser. It prints a link to a page on this
+machine and serves the page until `ctrl-c`. Only this machine can open the link. The page
+shows the sessions, the agents, the transcript, the threads and the board. It has no commands:
+to clean a session, use `coop tui`.
+
 To clean a session, use these commands:
 
 | Command | Does |
@@ -153,6 +158,7 @@ To clean a session, use these commands:
 | `coop [-s <session>] claude` | starts Claude Code in a session, as a worker |
 | `coop [-s <session>] -l claude` | starts Claude Code in a session, as the lead |
 | `coop tui` | shows the sessions |
+| `coop tui --link` | shows the sessions in a browser of this machine |
 | `coop upgrade` | takes the version of the hub |
 | `coop doctor` | checks the connection, the token, the session and the setup |
 | `coop login <url> <code>` | joins a machine by hand |

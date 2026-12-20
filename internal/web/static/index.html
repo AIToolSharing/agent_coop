@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>coop</title>
+<link rel="icon" href="favicon.svg">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header id="head">
+  <span class="brand">coop</span>
+  <span id="link" class="link">connecting</span>
+  <nav id="tabs">
+    <button type="button" data-view="transcript" title="key 1">Transcript</button>
+    <button type="button" data-view="threads" title="key 2">Threads</button>
+    <button type="button" data-view="board" title="key 3">Board</button>
+  </nav>
+  <button type="button" id="filter" class="chip" hidden></button>
+  <span class="grow"></span>
+  <input id="search" type="search" placeholder="Search the messages ( / )" autocomplete="off" spellcheck="false">
+  <label class="toggle" title="joins, leaves, states and waits"><input type="checkbox" id="system" checked> system lines</label>
+  <label class="toggle" title="key space: stay at the newest message"><input type="checkbox" id="follow" checked> follow</label>
+</header>
+<div id="body">
+  <aside id="side"></aside>
+  <main id="main" tabindex="-1"></main>
+  <aside id="detail" hidden></aside>
+</div>
+</body>
+</html>

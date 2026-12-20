@@ -27,6 +27,8 @@ const usageText = `usage:
   coop -l claude [args]           the same, as the lead of the session: the agent that
                                   plans with you, writes the board and gives out the work
   coop tui                        show the sessions
+  coop tui --link                 show the sessions in a browser of this machine: print
+                                  the link of the page
   coop setup                      put the server coop into Claude Code (the join line
                                   and coop upgrade run it)
   coop doctor                     check the connection, the token, the session, the setup
@@ -79,7 +81,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "claude":
 		return cmdClaude(args[1:], lead, stderr)
 	case "tui":
-		return cmdTUI(args[1:], stderr)
+		return cmdTUI(args[1:], stdout, stderr)
 	case "setup":
 		return cmdSetup(args[1:], stdout, stderr)
 	case "doctor":
