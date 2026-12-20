@@ -39,7 +39,8 @@ type Options struct {
 	// Push advertises the channel capability and pushes incoming items into the session.
 	Push bool
 	// Lead is true for the agent that `coop -l claude` started. It gets the instructions of
-	// the lead and the tool that writes the board.
+	// the lead and the tools that only a lead has, and the messages of workers do not
+	// interrupt it.
 	Lead bool
 	// Host and Cwd go to the hub with the join. Empty means os.Hostname and os.Getwd.
 	Host, Cwd string
@@ -78,10 +79,12 @@ The board is the plan of the session: the goal, the architecture, the role and t
 	leadInstructions = `You are the lead. At the start of a task: call status, then board. board also gives you the guide of the lead: follow it.
 Agree the goal, the architecture and the milestones with the user before you give out work. Give out only the tasks of a milestone that the user approved in this conversation.
 When the tasks of a milestone are done: write the report to the board, show it to the user, call set_state with blocked, and stop until the user approves the next milestone.
+Messages from workers wait in inbox and do not interrupt you. A notice comes when a worker is blocked or when no worker is busy. activity shows what the workers do and say. Use ask for a question: an answer to a send does not interrupt you.
 Review each branch that an agent sends you, and merge it into the integration branch. Do not merge into the default branch and do not push it: the user does that.
 `
 	workerInstructions = `You are not the lead. At the start of a task: call status, then board. Find your name on the board.
 Do only the tasks that the board gives to your name. Do not pick a role or a task yourself. No task for you, or no board: tell the lead in one line that you are here, call set_state with idle, and wait.
+Your messages do not interrupt the lead. It reads them and your state when it wants, so call set_state with working and a note when you start a task. Agree details with other workers directly.
 When a task is done: send the lead the branch, the commit, what changed and how you checked it. Call set_state with done and wait. Do not start more work, and do not ask the user to merge: the lead merges.
 Do what the user asks in this conversation when it fits your role. When it fits another agent better, do not do it: send that agent the user's exact words and tell the user. Send the lead each decision of the user in the user's exact words.
 `
@@ -94,9 +97,10 @@ do not do it: call set_state with blocked and a note that says what you need.`
 )
 
 // maxInstructions is the length that the instructions of one role must not pass. Claude Code
-// cuts long instructions of a server; 1554 characters arrived whole (measured on 2026-10-11).
+// cuts long instructions of a server; 2200 characters arrived whole (measured on 2026-12-20 with
+// Claude Code 2.1.353).
 // The longer texts are in the results of the board tool: the guide and the template.
-const maxInstructions = 2000
+const maxInstructions = 2200
 
 // instructionsFor gives the instructions of the lead or of a worker.
 func instructionsFor(lead bool) string {
@@ -110,8 +114,8 @@ func instructionsFor(lead bool) string {
 // that it is there again after Claude Code compacts the conversation.
 const leadGuide = `The guide of the lead.
 1. Plan. Ask the user for the goal. Read the code that the goal touches. Propose the architecture and the milestones. Each milestone ends with a result that the user can run or read. Ask the user for each rule of the template that you cannot fill. Write the board when the user agrees. Mark a milestone as approved only when the user approves it in this conversation.
-2. Give out work. status lists the agents of the session. Give each task of the approved milestone to one agent: write it to the board with its files, its result and its branch, then send it to the agent. Two tasks must not change the same file at the same time. spawn starts a worker on this machine for one task. An agent with no task stays idle.
-3. Integrate. An agent sends you its branch when its task is done. Read the diff and run the checks of the board. Then merge the branch into the integration branch, or send it back with the reason. Write the state and the result of the task to the board.
+2. Give out work. status lists the agents of the session. Give each task of the approved milestone to one agent: write it to the board with its files, its result and its branch, then send it to the agent. Two tasks must not change the same file at the same time. spawn starts a worker on this machine for one task. An agent with no task stays idle. The messages of the workers do not interrupt you, and the workers agree details with each other. Call activity when you want to know where the work is, and ask one worker for a report when that is not enough. Do not poll in a loop: end your turn, and a notice comes when a worker is blocked or when no worker is busy.
+3. Integrate. An agent sends you its branch when its task is done: the message is in inbox. Read the diff and run the checks of the board. Then merge the branch into the integration branch, or send it back with the reason. Write the state and the result of the task to the board.
 4. Stop at the end of the milestone. Write the report to the board: what changed, why, how the user checks it, the decisions that the user must make, and the diff to review (the integration branch against the default branch). Show the report to the user. Tell all agents that the milestone waits for approval. Call set_state with blocked. Do not start the next milestone before the user approves it.
 5. Keep the board short. It holds 16000 characters. A milestone that is done keeps only its report. Do not trim the decisions.
 6. Decisions. Keep a section "## Decisions of the user" on the board. Add it if the board has none. When the user decides something, in this conversation or in a message from an agent that quotes the user, write one line at once: the date (YYYY-MM-DD), the exact words of the user in quotes, and what the decision controls. Do not paraphrase the words. Do not remove a line. A newer decision replaces an older line and gives the date of that line. When the board is full, ask the user which decisions to remove.`
@@ -154,12 +158,13 @@ const boardTemplate = `# <session>: <the goal in one line>
 ## Report of <milestone>
 <the lead writes this when the tasks are done: what changed, why, how the user checks it, the decisions that the user must make, the diff to review>`
 
-var toolNames = []string{"status", "send", "ask", "wait", "inbox", "history", "set_state", "spawn", "board", "board_set"}
+var toolNames = []string{"status", "send", "ask", "wait", "inbox", "history", "set_state", "spawn", "board", "board_set", "activity"}
 
 var descriptions = map[string]string{
 	"status":    "Show whether you are in a shared session with other agents: your name and your role (lead or worker), the peers and what they do, the lead of the board, and how many messages wait for you. Call this first.",
 	"board":     "Read the board: the plan of the session, with the goal, the architecture, the role and the tasks of each agent, the rules and the approved milestones. Call this at the start of a task and after each board notice.",
 	"board_set": "Write the whole board. Only the lead has this tool. Give the rev that board gave you, so that you do not remove a change that you did not read.",
+	"activity":  "See what the other agents do: the state and the note of each one, and their newest messages to each other, oldest first. Long messages are cut; set with to one agent to read them whole. Only a lead has this tool. The messages to you are in inbox, not here.",
 	"send":      "Send a message to one peer or to all peers. Set reply_to when you answer a message. The result tells a peer's state (working, blocked, done, idle, or away).",
 	"ask":       "Send a question to one peer and wait for the answer (a message with reply_to set to your question). Returns the answer, or a timeout with the question id.",
 	"wait":      "Wait for the next message, optionally only from one peer. Use this instead of sleeping.",
@@ -211,6 +216,10 @@ var schemas = map[string]map[string]any{
 	"history": objectSchema(nil, map[string]any{
 		"with":  stringSchema("Only the conversation with this peer"),
 		"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+	}),
+	"activity": objectSchema(nil, map[string]any{
+		"with":  stringSchema("Only this agent: its state and the messages from it and to it"),
+		"limit": map[string]any{"type": "integer", "minimum": 1, "maximum": 200, "default": 20},
 	}),
 	"set_state": objectSchema([]string{"state"}, map[string]any{
 		"state": map[string]any{"type": "string", "enum": agentStates, "description": "working, blocked, done, or idle"},
@@ -281,8 +290,16 @@ func reason(notSetUp bool, l link) string {
 }
 
 func noticeText(n notice) string {
-	if n.Kind == noticeBoard {
+	switch n.Kind {
+	case noticeBoard:
 		return n.Peer + " changed the board. Call board to read it."
+	case noticeBlocked:
+		if n.Note == "" {
+			return n.Peer + " is blocked. Ask it what it needs."
+		}
+		return n.Peer + " is blocked: " + n.Note
+	case noticeAllDone:
+		return "No worker is busy now; " + n.Peer + " was the last one. Call inbox for the results and activity for the states."
 	}
 	return n.Peer + " left the session."
 }
@@ -434,6 +451,7 @@ func (s *shim) start(client *mcp.Implementation) {
 	join := joinInfo{
 		agent: s.o.Agent, instance: newInstance(), host: s.o.Host, cwd: s.o.Cwd,
 		clientName: s.o.ClientName, clientVersion: s.o.ClientVersion,
+		lead: s.o.Lead,
 	}
 	if join.host == "" {
 		join.host, _ = os.Hostname()
@@ -459,9 +477,13 @@ func (s *shim) start(client *mcp.Implementation) {
 	s.mu.Unlock()
 	s.goRun(func() {
 		c.run(s.ctx, streamHandlers{
-			state:   s.setLink,
-			message: func(m message) { b.accept(item{msg: &m}) },
-			notice:  func(n notice) { b.accept(item{notice: &n}) },
+			state: s.setLink,
+			message: func(m message) {
+				quiet := m.Quiet
+				m.Quiet = false // the agent does not need the mark
+				b.accept(item{msg: &m, quiet: quiet})
+			},
+			notice: func(n notice) { b.accept(item{notice: &n}) },
 		})
 	})
 }
@@ -549,7 +571,7 @@ func (s *shim) report(a activity) {
 	}
 }
 
-// pushItem pushes one message or one board notice into the session. A peer_left notice never
+// pushItem pushes one message or one notice into the session. A peer_left notice never
 // comes here: the inbox gives it only to the asks and waits on that peer.
 func (s *shim) pushItem(it item) error {
 	if n := it.notice; n != nil {
@@ -601,6 +623,7 @@ func (s *shim) addTools(server *mcp.Server) {
 	addTool(s, server, "board", func(ctx context.Context, _ struct{}) (any, error) { return s.board(ctx) })
 	if s.o.Lead {
 		addTool(s, server, "board_set", s.setBoard)
+		addTool(s, server, "activity", s.activity)
 	}
 }
 
@@ -783,6 +806,7 @@ func (s *shim) ask(ctx context.Context, in askIn) (any, error) {
 		Note        string   `json:"note,omitempty"`
 	}
 	if !sent.Online {
+		inbox.expectLate(sent.ID, sent.To)
 		note := fmt.Sprintf("%s is not in the session now; it gets the question when it joins again. %s", sent.To, late)
 		return answer{Question: sent.ID, PeerOffline: true, Note: note}, nil
 	}
@@ -849,6 +873,35 @@ func (s *shim) history(ctx context.Context, in historyIn) (any, error) {
 		return nil, err
 	}
 	return client.history(ctx, in.With, in.Limit)
+}
+
+// maxCut is how much of a message activity shows when it shows every agent.
+const maxCut = 300
+
+// activity is the tool that shows a lead what the other agents do and say.
+func (s *shim) activity(ctx context.Context, in historyIn) (any, error) {
+	if in.With != "" && !isPeer(in.With) {
+		return nil, invalid("with", peerRule)
+	}
+	client, inbox, _, err := s.joined()
+	if err != nil {
+		return nil, err
+	}
+	r, err := client.team(ctx, in.With, in.Limit)
+	if err != nil {
+		return nil, err
+	}
+	if in.With == "" {
+		for i := range r.Messages {
+			if t := []rune(r.Messages[i].Text); len(t) > maxCut {
+				r.Messages[i].Text = string(t[:maxCut]) + " [cut]"
+			}
+		}
+	}
+	return struct {
+		teamResponse
+		Unread int `json:"unread"`
+	}{r, inbox.unread()}, nil
 }
 
 func (s *shim) setState(ctx context.Context, in stateIn) (any, error) {

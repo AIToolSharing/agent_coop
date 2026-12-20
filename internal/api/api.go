@@ -63,6 +63,7 @@ func New(h *hub.Hub, log func(format string, args ...any)) *Server {
 	s.add("POST", "/v1/sessions/{sid}/messages", s.send)
 	s.add("GET", "/v1/sessions/{sid}/messages", s.history)
 	s.add("POST", "/v1/sessions/{sid}/activity", s.activity)
+	s.add("GET", "/v1/sessions/{sid}/activity", s.team)
 	s.add("GET", "/v1/sessions/{sid}", s.view)
 	s.add("GET", "/v1/sessions/{sid}/board", s.board)
 	s.addMax("PUT", "/v1/sessions/{sid}/board", MaxBoardBody, s.setBoard)
@@ -356,6 +357,9 @@ func (s *Server) stream(w http.ResponseWriter, r *http.Request, owner hub.Owner,
 		writeHubError(w, err)
 		return
 	}
+	// The role is a header and not a query parameter: an older hub refuses a join with a
+	// parameter that it does not know.
+	q.Lead = r.Header.Get(wire.RoleHeader) == wire.RoleLead
 	joined, err := s.hub.Join(owner, sid, q, r.Header.Get("Last-Event-ID"))
 	if err != nil {
 		writeHubError(w, err)
@@ -397,6 +401,20 @@ func (s *Server) activity(w http.ResponseWriter, r *http.Request, owner hub.Owne
 		return
 	}
 	w.WriteHeader(204)
+}
+
+func (s *Server) team(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string) {
+	q, err := parseHistoryQuery(r.URL.Query())
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	v, err := s.hub.Team(owner.Name, sid, q)
+	if err != nil {
+		writeHubError(w, err)
+		return
+	}
+	writeJSON(w, 200, v)
 }
 
 func (s *Server) view(w http.ResponseWriter, r *http.Request, owner hub.Owner, sid string) {

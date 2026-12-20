@@ -27,6 +27,7 @@ type fakeAgent struct {
 	addr     string
 	instance string
 	online   bool
+	lead     bool
 	state    string
 	note     string
 	out      chan sseOut // events for the open stream
@@ -53,6 +54,8 @@ type fakeHub struct {
 	viewStatus int
 	// noBoard makes the hub answer a board call as a hub that has no board does.
 	noBoard bool
+	// noTeam makes the hub refuse to read the activity, as an older hub does.
+	noTeam bool
 }
 
 func (h *fakeHub) withoutBoard() {
@@ -85,6 +88,7 @@ func newFakeHub(t *testing.T) *fakeHub {
 	mux.HandleFunc("POST /v1/sessions/{sid}/messages", h.send)
 	mux.HandleFunc("GET /v1/sessions/{sid}/messages", h.history)
 	mux.HandleFunc("POST /v1/sessions/{sid}/activity", h.activity)
+	mux.HandleFunc("GET /v1/sessions/{sid}/activity", h.team)
 	mux.HandleFunc("GET /v1/sessions/{sid}", h.view)
 	mux.HandleFunc("GET /v1/sessions/{sid}/board", h.board)
 	mux.HandleFunc("PUT /v1/sessions/{sid}/board", h.setBoard)
@@ -160,6 +164,7 @@ func (h *fakeHub) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make(chan sseOut, 256)
 	a.instance, a.online, a.out = q.Get("instance"), true, out
+	a.lead = r.Header.Get(wire.RoleHeader) == wire.RoleLead
 	h.mu.Unlock()
 
 	openStream(w)
@@ -246,9 +251,13 @@ func (h *fakeHub) send(w http.ResponseWriter, r *http.Request) {
 	}
 	m := message{ID: h.nextID(), From: from, To: to, Text: req.Text, ReplyTo: req.ReplyTo, SentAt: now()}
 	s.msgs = append(s.msgs, m)
-	s.emit(sseOut{event: "message", id: m.ID, data: m}, func(a *fakeAgent) bool {
-		return a.addr != from && (to == wire.Broadcast || to == a.addr)
-	})
+	sender := s.agents[from]
+	for _, quiet := range []bool{false, true} {
+		m.Quiet = quiet
+		s.emit(sseOut{event: "message", id: m.ID, data: m}, func(a *fakeAgent) bool {
+			return a.addr != from && (to == wire.Broadcast || to == a.addr) && quiet == (a.lead && !sender.lead)
+		})
+	}
 	h.mu.Unlock()
 	writeJSON(w, 200, sendResponse{ID: m.ID, To: to, Online: online, SentAt: m.SentAt, State: state})
 }
@@ -273,6 +282,49 @@ func (h *fakeHub) activity(w http.ResponseWriter, r *http.Request) {
 	}
 	h.mu.Unlock()
 	w.WriteHeader(204)
+}
+
+// team gives every message between the other agents, and their states.
+func (h *fakeHub) team(w http.ResponseWriter, r *http.Request) {
+	machine, ok := h.auth(w, r)
+	if !ok {
+		return
+	}
+	s, ok := h.session(w, r)
+	if !ok {
+		return
+	}
+	defer h.mu.Unlock()
+	if h.noTeam {
+		writeError(w, 405, "invalid", "method not allowed")
+		return
+	}
+	me, with := r.URL.Query().Get("agent")+"@"+machine, r.URL.Query().Get("with")
+	v := teamResponse{Agents: []teamAgent{}, Messages: []message{}}
+	for _, a := range s.agents {
+		if a.addr != me && a.online {
+			v.Agents = append(v.Agents, teamAgent{peer{Name: a.addr, State: a.state, Note: a.note}, "worker"})
+		}
+	}
+	for _, m := range s.msgs {
+		if m.From != me && m.To != me && (with == "" || matchesPeer(with, m.From) || matchesPeer(with, m.To)) {
+			v.Messages = append(v.Messages, m)
+		}
+	}
+	writeJSON(w, 200, v)
+}
+
+// notify sends a notice to one agent, as the hub does for a lead.
+func (h *fakeHub) notify(sid, addr string, n notice) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sessions[sid].emit(sseOut{event: "notice", id: h.nextID(), data: n}, func(a *fakeAgent) bool { return a.addr == addr })
+}
+
+func (h *fakeHub) withoutTeam() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.noTeam = true
 }
 
 func (h *fakeHub) view(w http.ResponseWriter, r *http.Request) {

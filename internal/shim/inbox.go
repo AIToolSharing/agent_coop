@@ -3,8 +3,10 @@ package shim
 // The inbox routes each incoming item to exactly one place, in this order:
 //  1. an open ask that waits for this reply,
 //  2. an open wait whose filter matches,
-//  3. a push into the session (channel), when push is on,
+//  3. a push into the session (channel), when push is on and the item is not quiet,
 //  4. the queue, for inbox and later wait calls.
+// A quiet item is a message that must not interrupt a lead. The answer to an earlier ask is
+// never quiet, also when it comes after the end of the ask.
 // A notice (peer_left) only ends the asks and the filtered waits on that peer. It goes
 // nowhere else, so that presence changes never wake an agent that did not wait for that peer.
 //
@@ -27,10 +29,11 @@ const (
 // defaultCap is the queue size when inboxOptions.cap is zero.
 const defaultCap = 1000
 
-// item is a message or a notice. Exactly one field is set.
+// item is a message or a notice. Exactly one of msg and notice is set.
 type item struct {
 	msg    *message
 	notice *notice
+	quiet  bool
 }
 
 // from gives the sender of a message, and "" for a notice.
@@ -101,6 +104,8 @@ type inbox struct {
 	queue   []item
 	waiters []*waiter
 	asks    map[string]*asker
+	// late holds the asks that ended with no answer: the id of the question, then the peer.
+	late map[string]string
 	// drops counts the items that the full queue dropped.
 	drops int
 }
@@ -109,7 +114,7 @@ func newInbox(o inboxOptions) *inbox {
 	if o.cap <= 0 {
 		o.cap = defaultCap
 	}
-	return &inbox{o: o, asks: map[string]*asker{}}
+	return &inbox{o: o, asks: map[string]*asker{}, late: map[string]string{}}
 }
 
 // unread gives the number of queued items.
@@ -141,6 +146,10 @@ func (b *inbox) accept(it item) {
 			b.delivered(viaAsk, it)
 			return
 		}
+		if from, ok := b.late[m.ReplyTo]; ok && from == m.From {
+			delete(b.late, m.ReplyTo)
+			it.quiet = false
+		}
 	}
 	for i, w := range b.waiters {
 		if w.from == "" || matchesPeer(w.from, it.from()) {
@@ -152,7 +161,7 @@ func (b *inbox) accept(it item) {
 		}
 	}
 	b.mu.Unlock()
-	if b.o.push {
+	if b.o.push && !it.quiet {
 		if err := b.o.onPush(it); err == nil {
 			b.delivered(viaPush, it)
 			return
@@ -231,8 +240,16 @@ func (b *inbox) expectReply(id, from string) *pending[askResult] {
 			return false
 		}
 		delete(b.asks, id)
+		b.late[id] = from
 		return true
 	}}
+}
+
+// expectLate marks message id as a question to peer from that nobody waits for now.
+func (b *inbox) expectLate(id, from string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.late[id] = from
 }
 
 // peerLeft ends every ask and every filtered wait on the peer of notice it. The caller holds
@@ -245,6 +262,7 @@ func (b *inbox) peerLeft(it item) {
 	for id, a := range b.asks {
 		if matchesPeer(a.from, peer) {
 			delete(b.asks, id)
+			b.late[id] = a.from
 			a.c <- askResult{peerLeft: true}
 		}
 	}

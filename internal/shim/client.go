@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/AIToolSharing/agent_coop/internal/wire"
 )
 
 // unreachable is the text for every failure that a retry can repair.
@@ -37,6 +39,9 @@ func (e hubError) Unwrap() error { return e.agentError }
 
 // noBoard is the text for a session whose service has no board: a version before the board.
 const noBoard = "this session has no board: its message service is older than this tool. Tell the user to upgrade it."
+
+// noActivity is the text for a session whose service does not tell a lead about the others.
+const noActivity = "this session has no activity view: its message service is older than this tool. Tell the user to upgrade it."
 
 // Kinds of link: where the stream stands, for the status tool and for tool errors.
 const (
@@ -70,6 +75,7 @@ type joinInfo struct {
 	cwd           string
 	clientName    string
 	clientVersion string
+	lead          bool // this agent is a lead
 }
 
 const (
@@ -228,6 +234,9 @@ func (c *hubClient) openStream(ctx context.Context, lastID string) (*http.Respon
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Accept", "text/event-stream")
+	if c.join.lead {
+		req.Header.Set(wire.RoleHeader, wire.RoleLead)
+	}
 	if lastID != "" {
 		req.Header.Set("Last-Event-ID", lastID)
 	}
@@ -363,11 +372,26 @@ func (c *hubClient) setBoard(ctx context.Context, text string, rev int64) (board
 
 // history gives the messages that the agent can see, oldest first; withPeer "" means all.
 func (c *hubClient) history(ctx context.Context, withPeer string, limit int) (historyResponse, error) {
+	return call[historyResponse](ctx, c, http.MethodGet, "/messages?"+c.historyQuery(withPeer, limit), nil)
+}
+
+func (c *hubClient) historyQuery(withPeer string, limit int) string {
 	q := url.Values{"agent": {c.agent()}, "limit": {strconv.Itoa(limit)}}
 	if withPeer != "" {
 		q.Set("with", withPeer)
 	}
-	return call[historyResponse](ctx, c, http.MethodGet, "/messages?"+q.Encode(), nil)
+	return q.Encode()
+}
+
+// team gives a lead the state of the other agents and the messages between them. An older
+// service knows the path only for reports, so it refuses the method.
+func (c *hubClient) team(ctx context.Context, withPeer string, limit int) (teamResponse, error) {
+	r, err := call[teamResponse](ctx, c, http.MethodGet, "/activity?"+c.historyQuery(withPeer, limit), nil)
+	var he hubError
+	if errors.As(err, &he) && he.status == http.StatusMethodNotAllowed {
+		return r, agentError(noActivity)
+	}
+	return r, err
 }
 
 func call[T interface{ valid() bool }](ctx context.Context, c *hubClient, method, p string, body any) (T, error) {

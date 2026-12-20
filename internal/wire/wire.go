@@ -149,6 +149,13 @@ const (
 	EventBoard = "board"
 )
 
+// RoleHeader is the header of a join that names the role of the agent. An agent with the
+// value RoleLead is a lead; every other agent is a worker.
+const (
+	RoleHeader = "Coop-Role"
+	RoleLead   = "lead"
+)
+
 // Event is one decoded event of stream COOP. Seq is the stream sequence and the message id.
 type Event struct {
 	Kind string

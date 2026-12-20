@@ -44,7 +44,7 @@ func TestTheLeadAndTheWorkerGetTheirOwnInstructionsAndTools(t *testing.T) {
 	if got := toolNamesOf(t, worker); !slices.Equal(got, common) {
 		t.Fatalf("tools of a worker %v", got)
 	}
-	want := slices.Sorted(slices.Values(append(slices.Clone(common), "board_set")))
+	want := slices.Sorted(slices.Values(append(slices.Clone(common), "board_set", "activity")))
 	if got := toolNamesOf(t, lead); !slices.Equal(got, want) {
 		t.Fatalf("tools of the lead %v", got)
 	}
@@ -65,8 +65,7 @@ func TestTheLeadAndTheWorkerGetTheirOwnInstructionsAndTools(t *testing.T) {
 	}
 }
 
-// Claude Code cuts long instructions of a server. 1554 characters arrived whole (measured on
-// 2026-10-11), so each text stays near that.
+// Claude Code cuts long instructions of a server. See maxInstructions for the measurement.
 func TestInstructionsAreShort(t *testing.T) {
 	for _, lead := range []bool{true, false} {
 		if n := len(instructionsFor(lead)); n > maxInstructions {
@@ -221,6 +220,9 @@ func TestNothingOfTheBoardNamesHowTheServiceWorks(t *testing.T) {
 		"the template":                  boardTemplate,
 		"the text for an older service": noBoard,
 		"the board notice":              noticeText(notice{Kind: noticeBoard, Peer: "a@m"}),
+		"the blocked notice":            noticeText(notice{Kind: noticeBlocked, Peer: "a@m", Note: "x"}),
+		"the notice of no busy worker":  noticeText(notice{Kind: noticeAllDone, Peer: "a@m"}),
+		"the text for no activity":      noActivity,
 	}
 	for name, text := range texts {
 		if text == "" || forbiddenRE.MatchString(text) || watcherRE.MatchString(text) {

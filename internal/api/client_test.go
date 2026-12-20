@@ -116,6 +116,7 @@ func (a api) history(sid, agent, extra string) (int, []byte) {
 type streamConfig struct {
 	instance    string
 	lastEventID *string
+	lead        bool
 	// extra holds more query parameters, after the six that every join has.
 	extra [][2]string
 }
@@ -129,6 +130,9 @@ func withQuery(key, value string) streamOpt {
 
 // withInstance joins as an instance that joined before: the join takes over its old stream.
 func withInstance(id string) streamOpt { return func(c *streamConfig) { c.instance = id } }
+
+// asLead joins with the role of a lead.
+func asLead() streamOpt { return func(c *streamConfig) { c.lead = true } }
 
 // withLastEventID sends the Last-Event-ID header, also when id is empty.
 func withLastEventID(id string) streamOpt { return func(c *streamConfig) { c.lastEventID = &id } }
@@ -157,7 +161,7 @@ func (a api) stream(sid, agent string, opts ...streamOpt) *stream {
 		}
 		qs.WriteString(url.QueryEscape(p[0]) + "=" + url.QueryEscape(p[1]))
 	}
-	return openStream(a.base+"/v1/sessions/"+sid+"/stream?"+qs.String(), a.token, c.lastEventID, c.instance)
+	return openStream(a.base+"/v1/sessions/"+sid+"/stream?"+qs.String(), a.token, c.lastEventID, c.instance, c.lead)
 }
 
 // --- SSE -------------------------------------------------------------------------------------
@@ -179,7 +183,7 @@ type stream struct {
 	changed chan struct{} // closed and replaced when an event comes or the stream closes
 }
 
-func openStream(u, token string, lastEventID *string, instance string) *stream {
+func openStream(u, token string, lastEventID *string, instance string, lead bool) *stream {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &stream{instance: instance, cancel: cancel, done: make(chan struct{}), changed: make(chan struct{})}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
@@ -187,6 +191,9 @@ func openStream(u, token string, lastEventID *string, instance string) *stream {
 		req.Header.Set("Authorization", "Bearer "+token)
 		if lastEventID != nil {
 			req.Header.Set("Last-Event-ID", *lastEventID)
+		}
+		if lead {
+			req.Header.Set(wire.RoleHeader, wire.RoleLead)
 		}
 		req.Close = true
 		s.res, err = http.DefaultClient.Do(req)
@@ -383,7 +390,7 @@ func (a admin) stream(lastEventID ...string) *stream {
 	if len(lastEventID) > 0 {
 		id = &lastEventID[0]
 	}
-	return openStream(a.base+"/v1/admin/stream", a.token, id, "")
+	return openStream(a.base+"/v1/admin/stream", a.token, id, "", false)
 }
 
 // operator does over the admin API what hub.int.test.ts does with the broker Operator (h.op).
@@ -502,6 +509,7 @@ type apiMessage struct {
 	Text    string `json:"text"`
 	ReplyTo string `json:"reply_to"`
 	SentAt  string `json:"sent_at"`
+	Quiet   bool   `json:"quiet"`
 }
 
 func (m *apiMessage) UnmarshalJSON(b []byte) error {
@@ -619,6 +627,7 @@ type noticeEvent struct {
 	Kind string `json:"kind"`
 	Peer string `json:"peer"`
 	At   string `json:"at"`
+	Note string `json:"note"`
 }
 
 func (n *noticeEvent) UnmarshalJSON(b []byte) error {
@@ -627,7 +636,7 @@ func (n *noticeEvent) UnmarshalJSON(b []byte) error {
 		return err
 	}
 	return checkRules(
-		rule{n.Kind == "peer_left" || n.Kind == "board", "kind"},
+		rule{slices.Contains([]string{"peer_left", "board", "blocked", "all_done"}, n.Kind), "kind"},
 		rule{isAddress(n.Peer), "peer"},
 		rule{wire.IsTime(n.At), "at"},
 	)

@@ -112,6 +112,9 @@ type StreamQuery struct {
 	Instance                  string
 	Host, Cwd                 string
 	ClientName, ClientVersion string
+	// Lead is true for an agent that says it is a lead. Every other agent is a worker, also
+	// an agent of an older version, which says nothing.
+	Lead bool
 }
 
 // Message is a message as an agent gets it.
@@ -122,14 +125,21 @@ type Message struct {
 	Text    string `json:"text"`
 	ReplyTo string `json:"reply_to,omitempty"`
 	SentAt  string `json:"sent_at"`
+	// Quiet is true for a message of a worker on the stream of a lead: it must not interrupt
+	// the lead. Only a lead gets the field, because an older client refuses a message with a
+	// field that it does not know.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 // Notice is something the agent must know that is not a message: a peer left (peer_left), or
-// a peer wrote the board (board).
+// a peer wrote the board (board). Only a lead gets two more: a worker became blocked
+// (blocked, with the note of the worker), and no worker is busy any more (all_done, with the
+// worker that was the last one).
 type Notice struct {
 	Kind string `json:"kind"`
 	Peer string `json:"peer,omitempty"`
 	At   string `json:"at"`
+	Note string `json:"note,omitempty"`
 }
 
 type SendRequest struct {
@@ -185,6 +195,18 @@ type SessionView struct {
 	Session string `json:"session"`
 	Me      string `json:"me"`
 	Peers   []Peer `json:"peers"`
+}
+
+// TeamAgent is another agent in the view of a lead.
+type TeamAgent struct {
+	Peer
+	Role string `json:"role"` // lead or worker
+}
+
+// TeamView is what the other agents do and say, for a lead.
+type TeamView struct {
+	Agents   []TeamAgent `json:"agents"`
+	Messages []Message   `json:"messages"`
 }
 
 type HistoryQuery struct {
@@ -357,8 +379,12 @@ func (h *Hub) Redeem(header, addr, machine string) (token string, err error) {
 
 // item is one thing for a connection's goroutine to send.
 type item struct {
-	ev     *wire.Event
+	ev *wire.Event
+	// quiet marks a message that must not interrupt the agent.
+	quiet bool
+	// notice goes out with the event id.
 	notice *Notice
+	id     int64
 }
 
 // Conn is one live agent stream. The hub's mutex guards every field after the constants.
@@ -373,6 +399,7 @@ type Conn struct {
 	client   wire.Client
 	joinedAt string
 	resumed  bool
+	lead     bool
 	out      chan item
 
 	state   string
@@ -469,9 +496,17 @@ func (h *Hub) Join(owner Owner, sid string, q StreamQuery, lastEventID string) (
 	c := &Conn{
 		sid: sid, owner: owner, me: me, key: key, instance: q.Instance,
 		host: q.Host, cwd: q.Cwd, client: wire.Client{Name: q.ClientName, Version: q.ClientVersion},
-		joinedAt: h.now(), resumed: old != nil,
+		joinedAt: h.now(), resumed: old != nil, lead: q.Lead,
 		out:   make(chan item, 256),
 		state: "idle", reason: "disconnected", done: make(chan struct{}),
+	}
+	// The same process keeps its state over a lost connection. Otherwise a worker that works
+	// would count as idle, and the lead would hear that no worker is busy.
+	switch {
+	case old != nil:
+		c.state, c.note = old.state, old.note
+	case isKnown && wire.IsID(lastEventID):
+		c.state, c.note = known.State, known.Note
 	}
 	h.conns[key] = c
 	h.wg.Add(1)
@@ -510,8 +545,21 @@ func (h *Hub) Run(ctx context.Context, j *Joined, sink Sink) {
 		if len(missed) > ReplayMax {
 			missed = missed[len(missed)-ReplayMax:]
 		}
+		h.mu.Lock()
+		items := make([]item, len(missed))
 		for i := range missed {
-			if !h.deliver(c, item{ev: &missed[i]}, sink) {
+			items[i] = item{ev: &missed[i], quiet: h.quietLocked(c, &missed[i])}
+		}
+		h.mu.Unlock()
+		if c.lead {
+			notices, err := h.missedNotices(c, j)
+			if err != nil {
+				return
+			}
+			items = append(items, notices...)
+		}
+		for _, it := range items {
+			if !h.deliver(c, it, sink) {
 				return
 			}
 		}
@@ -550,12 +598,13 @@ func (h *Hub) deliver(c *Conn, it item, sink Sink) bool {
 		return true
 	}
 	if it.notice != nil {
-		return write("notice", it.notice, "")
+		return write("notice", it.notice, strconv.FormatInt(it.id, 10))
 	}
 	e := it.ev
 	switch deliveryFor(e, c.me.String()) {
 	case "message":
 		m := toMessage(e)
+		m.Quiet = it.quiet
 		return write("message", m, m.ID)
 	case "notice":
 		return write("notice", Notice{Kind: "peer_left", Peer: e.From, At: e.Activity.At}, strconv.FormatInt(e.Seq, 10))
@@ -595,9 +644,14 @@ func (h *Hub) leave(c *Conn) {
 	}
 	// A deleted session keeps no record of the leave.
 	if _, ok, err := h.st.Session(c.sid); err == nil && ok {
-		_, _ = h.publishLocked(wire.Event{Kind: wire.EventActivity, SID: c.sid, From: c.me.String(), Activity: &wire.Activity{
-			Kind: "left", Reason: reason, At: h.now(),
+		at := h.now()
+		seq, err := h.publishLocked(wire.Event{Kind: wire.EventActivity, SID: c.sid, From: c.me.String(), Activity: &wire.Activity{
+			Kind: "left", Reason: reason, At: at,
 		}}, true, &store.Known{State: c.state, Note: c.note})
+		// When the hub stops, every agent leaves and comes back: that is no news.
+		if err == nil && !h.closed {
+			h.tellLeadsLocked(c, c.state, "", at, seq)
+		}
 	}
 	if rev, err := h.st.NextRevision(); err == nil {
 		h.feedAll("presence", presenceOut{Kind: "presence", Key: c.key, Revision: rev}, "")
@@ -614,7 +668,7 @@ func (h *Hub) publishLocked(e wire.Event, seen bool, k *store.Known) (int64, err
 	e.Seq = seq
 	for _, c := range h.conns {
 		if c.sid == e.SID {
-			c.push(item{ev: &e})
+			c.push(item{ev: &e, quiet: h.quietLocked(c, &e)})
 		}
 	}
 	if len(h.feeds) > 0 {
@@ -748,11 +802,14 @@ func (h *Hub) Activity(machine, sid string, req ActivityRequest) error {
 		return err
 	}
 	at := h.now()
+	var seq int64
 	evt := func(a *wire.Activity, seen bool, k *store.Known) error {
 		a.At = at
-		_, err := h.publishLocked(wire.Event{Kind: wire.EventActivity, SID: sid, From: c.me.String(), Activity: a}, seen, k)
+		var err error
+		seq, err = h.publishLocked(wire.Event{Kind: wire.EventActivity, SID: sid, From: c.me.String(), Activity: a}, seen, k)
 		return storeErr(err)
 	}
+	before := c.state
 	switch req.Kind {
 	case "state":
 		c.state, c.note = req.State, req.Note
@@ -778,6 +835,9 @@ func (h *Hub) Activity(machine, sid string, req ActivityRequest) error {
 		return err
 	}
 	h.putPresenceLocked(c)
+	if req.Kind == "state" {
+		h.tellLeadsLocked(c, before, req.State, at, seq)
+	}
 	return nil
 }
 
@@ -797,13 +857,69 @@ func (h *Hub) View(machine, sid, agent string) (SessionView, error) {
 		if p == c {
 			continue
 		}
-		peer := Peer{Name: p.me.String(), State: p.state, Note: p.note}
-		if p.waiting != nil {
-			peer.WaitingOn = p.waiting.On
-		}
-		peers = append(peers, peer)
+		peers = append(peers, p.peer())
 	}
 	return SessionView{Session: sid, Me: c.me.String(), Peers: peers}, nil
+}
+
+func (c *Conn) peer() Peer {
+	p := Peer{Name: c.me.String(), State: c.state, Note: c.note}
+	if c.waiting != nil {
+		p.WaitingOn = c.waiting.On
+	}
+	return p
+}
+
+// Team gives a lead the state of each other agent, and the newest messages that the others
+// sent to each other or to all. Only a lead may read them. The messages to the lead itself
+// are not there: the lead has them.
+func (h *Hub) Team(machine, sid string, q HistoryQuery) (TeamView, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	c, err := h.requireConnLocked(machine, sid, q.Agent)
+	if err != nil {
+		return TeamView{}, err
+	}
+	if !c.lead {
+		return TeamView{}, errf("forbidden", "only a lead reads the activity of the other agents")
+	}
+	with := ""
+	if q.With != "" {
+		p, err := h.peerLocked(sid, q.With, c.me, true)
+		if err != nil {
+			return TeamView{}, err
+		}
+		with = p.String()
+	}
+	v := TeamView{Agents: []TeamAgent{}, Messages: []Message{}}
+	for _, p := range h.inSessionLocked(sid) {
+		if p == c || (with != "" && p.me.String() != with) {
+			continue
+		}
+		role := "worker"
+		if p.lead {
+			role = "lead"
+		}
+		v.Agents = append(v.Agents, TeamAgent{Peer: p.peer(), Role: role})
+	}
+	last, err := h.st.LastSeq()
+	if err != nil {
+		return TeamView{}, storeErr(err)
+	}
+	events, err := h.st.Events(sid, 1, last, wire.EventMsg)
+	if err != nil {
+		return TeamView{}, storeErr(err)
+	}
+	me := c.me.String()
+	for i := range events {
+		e := &events[i]
+		if e.From == me || e.To == me || (with != "" && e.From != with && e.To != with) {
+			continue
+		}
+		v.Messages = append(v.Messages, toMessage(e))
+	}
+	v.Messages = v.Messages[max(0, len(v.Messages)-q.Limit):]
+	return v, nil
 }
 
 func (h *Hub) History(machine, sid string, q HistoryQuery) ([]Message, error) {
@@ -1265,6 +1381,117 @@ func (h *Hub) peerLocked(sid, input string, me wire.Address, allowUnknown bool) 
 		return wire.Address{}, errf("not_found", "no peer %s in this session; peers: %s", input, list())
 	}
 	return matches[0], nil
+}
+
+// --- What may interrupt a lead -----------------------------------------------------------------
+//
+// The messages of the workers must not interrupt a lead: with many workers it then does no
+// work of its own. But an idle lead does not poll, so a stuck or finished team must wake it.
+// So a message of a worker is quiet, and two notices tell the lead about its workers. The
+// client of the lead adds one exception: the answer to a question of the lead (ask).
+
+// quietLocked reports whether the message e must not interrupt c: c is a lead, and the sender
+// is not a lead that is in the session.
+func (h *Hub) quietLocked(c *Conn, e *wire.Event) bool {
+	if !c.lead || e.Kind != wire.EventMsg {
+		return false
+	}
+	from, ok := wire.ParseAddress(e.From)
+	if !ok {
+		return true
+	}
+	sender := h.conns[wire.BuildPresenceKey(wire.PresenceKey{SID: c.sid, Agent: from})]
+	return sender == nil || !sender.lead
+}
+
+// busy reports whether a worker in this state still has work that is not done.
+func busy(state string) bool { return state == "working" || state == "blocked" }
+
+// anyBusyLocked reports whether a worker in sid is busy.
+func (h *Hub) anyBusyLocked(sid string) bool {
+	for _, c := range h.conns {
+		if c.sid == sid && !c.lead && busy(c.state) {
+			return true
+		}
+	}
+	return false
+}
+
+// tellLeadsLocked sends the leads of the session a notice when the change of worker w from
+// state before to state after is news. After is "" when w left. A worker that never said
+// working and is done now is news too.
+func (h *Hub) tellLeadsLocked(w *Conn, before, after, at string, seq int64) {
+	if w.lead {
+		return
+	}
+	n := Notice{Peer: w.me.String(), At: at}
+	switch {
+	case after == "blocked" && before != "blocked":
+		n.Kind, n.Note = "blocked", w.note
+	case !busy(after) && (busy(before) || (after == "done" && before != "done")) && !h.anyBusyLocked(w.sid):
+		n.Kind = "all_done"
+	default:
+		return
+	}
+	for _, c := range h.conns {
+		if c.sid == w.sid && c.lead {
+			c.push(item{notice: &n, id: seq})
+		}
+	}
+}
+
+// missedNotices gives the notices about the workers that changed while the lead c was away,
+// if they are still true. A worker that was busy when it left in that time counts as busy: it
+// can be on its way back, as after a restart of the hub.
+func (h *Hub) missedNotices(c *Conn, j *Joined) ([]item, error) {
+	events, err := h.st.Events(c.sid, j.StartSeq, j.CatchUpUntil, wire.EventActivity)
+	if err != nil {
+		return nil, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rows, err := h.st.Known(c.sid)
+	if err != nil {
+		return nil, err
+	}
+	known := map[string]string{}
+	for _, k := range rows {
+		known[k.Agent] = k.State
+	}
+	var changed []string
+	for _, e := range events {
+		if a := e.Activity; a != nil && (a.Kind == "state" || a.Kind == "left") && !slices.Contains(changed, e.From) {
+			changed = append(changed, e.From)
+		}
+	}
+	var out []item
+	stillBusy, done := h.anyBusyLocked(c.sid), ""
+	for _, name := range changed {
+		a, ok := wire.ParseAddress(name)
+		if !ok || a == c.me {
+			continue
+		}
+		state := known[name]
+		w := h.conns[wire.BuildPresenceKey(wire.PresenceKey{SID: c.sid, Agent: a})]
+		if w != nil {
+			if w.lead {
+				continue
+			}
+			state = w.state
+		}
+		switch {
+		case state == "blocked" && w != nil:
+			out = append(out, item{notice: &Notice{Kind: "blocked", Peer: name, At: h.now(), Note: w.note}, id: j.CatchUpUntil})
+		case busy(state):
+			stillBusy = true
+		case state == "done":
+			done = name
+		}
+	}
+	if done != "" && !stillBusy {
+		out = append(out, item{notice: &Notice{Kind: "all_done", Peer: done, At: h.now()}, id: j.CatchUpUntil})
+	}
+	return out, nil
 }
 
 // --- Delivery rules (packages/core/src/deliver.ts) ---------------------------------------------

@@ -21,6 +21,9 @@ type message struct {
 	Text    string `json:"text"`
 	ReplyTo string `json:"reply_to,omitempty"`
 	SentAt  string `json:"sent_at"`
+	// Quiet is true for a message that must not interrupt this agent: a lead gets it for each
+	// message of a worker.
+	Quiet bool `json:"quiet,omitempty"`
 }
 
 func (m message) valid() bool {
@@ -28,21 +31,27 @@ func (m message) valid() bool {
 		validText(m.Text) && optionalID(m.ReplyTo) && wire.IsTime(m.SentAt)
 }
 
-// The notice kinds: a peer left the session, and a peer wrote the board.
+// The notice kinds: a peer left the session, and a peer wrote the board. Only a lead gets the
+// other two: a worker became blocked, and no worker is busy any more.
 const (
 	noticePeerLeft = "peer_left"
 	noticeBoard    = "board"
+	noticeBlocked  = "blocked"
+	noticeAllDone  = "all_done"
 )
+
+var noticeKinds = []string{noticePeerLeft, noticeBoard, noticeBlocked, noticeAllDone}
 
 // notice is something the agent must know that is not a message.
 type notice struct {
 	Kind string `json:"kind"`
 	Peer string `json:"peer"`
 	At   string `json:"at"`
+	Note string `json:"note,omitempty"`
 }
 
 func (n notice) valid() bool {
-	return (n.Kind == noticePeerLeft || n.Kind == noticeBoard) && isAddress(n.Peer) && wire.IsTime(n.At)
+	return slices.Contains(noticeKinds, n.Kind) && isAddress(n.Peer) && wire.IsTime(n.At) && utf8.RuneCountInString(n.Note) <= 500
 }
 
 // board is the plan of the session. Rev 0 means that the session has no board. Lead is the
@@ -157,6 +166,30 @@ func (h historyResponse) valid() bool {
 		}
 	}
 	return true
+}
+
+// teamAgent is one other agent in the view of a lead.
+type teamAgent struct {
+	peer
+	Role string `json:"role"`
+}
+
+// teamResponse is what the other agents do and say, for a lead.
+type teamResponse struct {
+	Agents   []teamAgent `json:"agents"`
+	Messages []message   `json:"messages"`
+}
+
+func (r teamResponse) valid() bool {
+	if r.Agents == nil {
+		return false
+	}
+	for _, a := range r.Agents {
+		if !a.valid() || (a.Role != "lead" && a.Role != "worker") {
+			return false
+		}
+	}
+	return historyResponse{r.Messages}.valid()
 }
 
 // errorCodes are the values of ErrorBody.error.

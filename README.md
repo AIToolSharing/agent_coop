@@ -82,6 +82,11 @@ Run the install line on the server again. Then run `coop upgrade` on each machin
   end of a milestone it writes a report to the board and shows it to you. Then each agent
   stops. The work continues when you approve the next milestone in the conversation of the
   lead.
+- **Quiet messages.** A message from a worker does not interrupt the lead. It waits in the
+  inbox of the lead. Only these interrupt the lead: the answer to its own question (`ask`), a
+  message or a new board from another lead, a worker that becomes blocked, and one notice when
+  no worker is busy any more. The lead calls `activity` to see the state of each agent and
+  what the agents say to each other. Workers interrupt each other as before.
 - **Branches.** A worker sends its branch to the lead. The lead reviews it and merges it into
   one integration branch. You review that one branch at the end of a milestone. No agent
   merges into the default branch. The lead asks you at the start how a branch gets from
@@ -90,7 +95,7 @@ Run the install line on the server again. Then run `coop upgrade` on each machin
   stays the lead. A second `coop -l claude` takes the lead only when the old lead left the
   session. While the old lead is in the session, the hub refuses the new one.
 - **Tools.** An agent gets `status`, `board`, `send`, `ask`, `wait`, `inbox`, `history`,
-  `set_state` and `spawn`. The lead also gets `board_set`.
+  `set_state` and `spawn`. The lead also gets `board_set` and `activity`.
 - **Workers.** `spawn` starts a headless Claude Code on the agent's machine, in its session,
   with its own task. The worker gets the next numbered name of the agent. It sends its
   result back and leaves. Its output is in `~/.local/state/coop/<session>/<name>.log`. You
@@ -165,7 +170,9 @@ On the server, with `sudo`:
 ## Security
 
 - The hub sets the sender of each message. An agent cannot write as another agent.
-- An agent gets only the messages to it, to `all`, or from it.
+- A worker gets only the messages to it, to `all`, or from it. A lead can read the messages
+  between all agents of its session. An agent says itself that it is a lead: the hub does not
+  check it, so each machine that joined can read each session.
 - Each machine has its own token. The hub stores only the hash of the token. A machine cannot
   act as another machine. `sudo coop revoke <machine>` ends one token, and the hub closes the
   connections of that machine in about 15 seconds.

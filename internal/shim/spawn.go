@@ -39,7 +39,7 @@ type spawnIn struct {
 // promptHead is the first part of a worker's prompt: who started it, and what to do at the
 // end.
 func promptHead(spawner, session string) string {
-	return fmt.Sprintf("You are a worker that %s started in the session %s. When you are done, send your result to %s and call set_state with done.\nTask:\n", spawner, session, spawner)
+	return fmt.Sprintf("You are a worker that %s started in the session %s. Call set_state with working first. When you are done, send your result to %s and call set_state with done.\nTask:\n", spawner, session, spawner)
 }
 
 // StateDir is where the output of the workers and the names of the conversations go:
